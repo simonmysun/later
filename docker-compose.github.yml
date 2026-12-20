@@ -1,0 +1,134 @@
+# Deploy all four services by building directly from GitHub — no local checkout
+# of the source is required, only this file and a .env.
+#
+#   curl -O https://raw.githubusercontent.com/simonmysun/later/main/docker-compose.github.yml
+#   cp .env.example .env   # or create one; set LATER_TOKEN, OPENAI_API_KEY, a fetch backend
+#   docker compose -f docker-compose.github.yml up -d --build
+#
+# The build context is the git repo (pinned to a ref via LATER_REF, default
+# "main"). Source files (prompts, feeds) are baked into the images with sensible
+# defaults, so no bind mounts of the repo are needed. Only the SQLite database
+# and the HN backfill cursor are persisted, in a named volume `later-data`.
+#
+# To use a different branch/tag/commit:  LATER_REF=v1.2.3 docker compose ... up
+# To customize prompts/feeds, either fork the repo, or switch to the local
+# docker-compose.yml (which bind-mounts ./scripts/prompts and ./feeds.json).
+
+x-repo: &repo "https://github.com/simonmysun/later.git#${LATER_REF:-main}"
+
+services:
+  # ---------------------------------------------------------------------------
+  # The app: HTTP API + static frontend.
+  # ---------------------------------------------------------------------------
+  later:
+    build:
+      context: *repo
+      dockerfile: Dockerfile
+    image: later:latest
+    container_name: later
+    restart: unless-stopped
+    environment:
+      LATER_TOKEN: ${LATER_TOKEN:?set LATER_TOKEN in .env}
+      HOST: 0.0.0.0
+      PORT: 8787
+      DB_PATH: /app/data/later.db
+      LATER_AUTH_READ: ${LATER_AUTH_READ:-false}
+    ports:
+      # Publish only to localhost by default. Use "8787:8787" to expose widely.
+      - "127.0.0.1:${PORT:-8787}:8787"
+    volumes:
+      - later-data:/app/data
+
+  # ---------------------------------------------------------------------------
+  # Automation workers. Each is a periodic loop: run once, sleep, repeat. They
+  # reach the app over the compose network (http://later:8787) and share the
+  # `later-data` volume, so the HN backfill cursor (hn-state.json) survives
+  # restarts. All three build from the same Dockerfile.scripts.
+  # ---------------------------------------------------------------------------
+
+  # RSS importer.
+  rss:
+    build:
+      context: *repo
+      dockerfile: Dockerfile.scripts
+    image: later-scripts:latest
+    container_name: later-rss
+    restart: unless-stopped
+    depends_on:
+      - later
+    environment:
+      LATER_BASE_URL: http://later:8787
+      LATER_TOKEN: ${LATER_TOKEN:?set LATER_TOKEN in .env}
+      RSS_INTERVAL: ${RSS_INTERVAL:-3600}
+    volumes:
+      - later-data:/app/data
+    command: >
+      sh -c 'while true; do
+        node rss.ts || echo "rss run failed (continuing)";
+        sleep "$$RSS_INTERVAL";
+      done'
+
+  # AI summary worker.
+  summarize:
+    build:
+      context: *repo
+      dockerfile: Dockerfile.scripts
+    image: later-scripts:latest
+    container_name: later-summarize
+    restart: unless-stopped
+    depends_on:
+      - later
+    environment:
+      LATER_BASE_URL: http://later:8787
+      LATER_TOKEN: ${LATER_TOKEN:?set LATER_TOKEN in .env}
+      # Fetch backend: set one of CRAWL4AI_BASE_URL or BROWSERLESS_API_URL (or
+      # force via SUMMARY_FETCH_BACKEND). Both are optional individually.
+      SUMMARY_FETCH_BACKEND: ${SUMMARY_FETCH_BACKEND:-}
+      CRAWL4AI_BASE_URL: ${CRAWL4AI_BASE_URL:-}
+      CRAWL4AI_TOKEN: ${CRAWL4AI_TOKEN:-}
+      BROWSERLESS_API_URL: ${BROWSERLESS_API_URL:-}
+      BROWSERLESS_API_TOKEN: ${BROWSERLESS_API_TOKEN:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY in .env}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      SUMMARY_MAX_INPUT_CHARS: ${SUMMARY_MAX_INPUT_CHARS:-12000}
+      SUMMARY_FAIL_PREFIX: ${SUMMARY_FAIL_PREFIX:-[auto-summary-failed]}
+      # Prompts are baked into the image (scripts/prompts); its default dir.
+      SUMMARY_INTERVAL: ${SUMMARY_INTERVAL:-600}
+      SUMMARY_LIMIT: ${SUMMARY_LIMIT:-25}
+    volumes:
+      - later-data:/app/data
+    command: >
+      sh -c 'while true; do
+        node summarize.ts --limit "$$SUMMARY_LIMIT" || echo "summarize run failed (continuing)";
+        sleep "$$SUMMARY_INTERVAL";
+      done'
+
+  # Hacker News forward + backfill worker (cursor in later-data/hn-state.json).
+  hn:
+    build:
+      context: *repo
+      dockerfile: Dockerfile.scripts
+    image: later-scripts:latest
+    container_name: later-hn
+    restart: unless-stopped
+    depends_on:
+      - later
+    environment:
+      LATER_BASE_URL: http://later:8787
+      LATER_TOKEN: ${LATER_TOKEN:?set LATER_TOKEN in .env}
+      HN_BACKFILL_DAYS: ${HN_BACKFILL_DAYS:-3}
+      HN_STORY_MIN_POINTS: ${HN_STORY_MIN_POINTS:-100}
+      HN_COMMENTS_FORWARD_MAX: ${HN_COMMENTS_FORWARD_MAX:-30}
+      HN_STATE_PATH: /app/data/hn-state.json
+      HN_INTERVAL: ${HN_INTERVAL:-21600}
+    volumes:
+      - later-data:/app/data
+    command: >
+      sh -c 'while true; do
+        node hn.ts || echo "hn run failed (continuing)";
+        sleep "$$HN_INTERVAL";
+      done'
+
+volumes:
+  later-data:
