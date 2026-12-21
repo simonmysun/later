@@ -194,6 +194,8 @@ async function crawl(url: string): Promise<{ markdown: string; title?: string }>
 }
 
 /** Summarize markdown text via an OpenAI-compatible chat/completions endpoint. */
+const LLM_MAX_ATTEMPTS = 3;
+
 async function summarizeText(
   systemPrompt: string,
   title: string | undefined,
@@ -201,34 +203,67 @@ async function summarizeText(
 ): Promise<string> {
   if (!OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
   const content = markdown.slice(0, SUMMARY_MAX_INPUT_CHARS);
-  const res = await fetch(`${OPENAI_BASE_URL}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${OPENAI_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: OPENAI_MODEL,
-      messages: [
-        {
-          role: "system",
-          content: systemPrompt,
-        },
-        {
-          role: "user",
-          content: `${title ? `Title: ${title}\n\n` : ""}${content}`,
-        },
-      ],
-      temperature: 0.2,
-    }),
+  const body = JSON.stringify({
+    model: OPENAI_MODEL,
+    messages: [
+      {
+        role: "system",
+        content: systemPrompt,
+      },
+      {
+        role: "user",
+        content: `${title ? `Title: ${title}\n\n` : ""}${content}`,
+      },
+    ],
+    temperature: 0.2,
   });
-  if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error("LLM returned empty summary");
-  return text;
+
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= LLM_MAX_ATTEMPTS; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(`${OPENAI_BASE_URL}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${OPENAI_API_KEY}`,
+        },
+        body,
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (e) {
+      lastErr = e;
+      if (attempt < LLM_MAX_ATTEMPTS) {
+        await sleep(1500 * attempt);
+        continue;
+      }
+      break;
+    }
+    if (res.ok) {
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (!text) throw new Error("LLM returned empty summary");
+      return text;
+    }
+    // Retry transient upstream failures (rate limits / 5xx), honoring Retry-After.
+    if ((res.status === 429 || res.status >= 500) && attempt < LLM_MAX_ATTEMPTS) {
+      const retryAfter = Number(res.headers.get("retry-after"));
+      const delay =
+        Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(retryAfter * 1000, 10_000)
+          : 1500 * attempt;
+      await sleep(delay);
+      continue;
+    }
+    throw new Error(`LLM HTTP ${res.status}`);
+  }
+  throw new Error(
+    `LLM request failed after ${LLM_MAX_ATTEMPTS} attempt(s): ${
+      lastErr instanceof Error ? lastErr.message : String(lastErr)
+    }`,
+  );
 }
 
 /** Resolve the list of items to process. */
