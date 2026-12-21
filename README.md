@@ -1,14 +1,18 @@
 # later
 
 A minimal, single-user reading-list manager: record URLs with tags, notes and
-priority, then filter and sort them (newest / oldest / random). Backend is
-Node.js + TypeScript using the built-in `node:sqlite` and `node:http` modules —
-**no runtime dependencies, no build step**. The frontend is a single static
+priority, then filter and sort them (newest / oldest / random). Items can
+optionally store an original-content snapshot (markdown or plain text) captured
+at read time, e.g. by the bundled Firefox extension. Backend is Node.js +
+TypeScript using the built-in `node:sqlite` and `node:http` modules — **no
+runtime dependencies, no build step**. The frontend is a single static
 `index.html` served by the backend.
 
-The `summary` field (AI summary) is only stored; this service never fetches web
-pages or calls an LLM. An **external service** fills summaries by polling
-`GET /api/items?has_summary=false` and `PATCH`ing the result back.
+The `summary` field (AI summary) is only stored; this service never calls an
+LLM. An **external service** fills summaries by polling
+`GET /api/items?has_summary=false` and `PATCH`ing the result back. By default
+the server does not fetch web pages either, except for optional background
+auto-snapshots of configured domains (see "Backend auto-snapshots" below).
 
 ## Requirements
 
@@ -151,6 +155,9 @@ Every endpoint that returns an item uses the same shape:
   "added_at": 1721790000000,
   "read_at": null,
   "archived_at": null,
+  "content_format": null,
+  "content_chars": null,
+  "content_saved_at": null,
   "tags": ["tag-a", "tag-b"]
 }
 ```
@@ -159,13 +166,21 @@ Every endpoint that returns an item uses the same shape:
   `from`/`to` query params. Format client-side with `new Date(ms)`.
 - `is_read` is a boolean. `archived_at` non-null means archived.
 - Empty text fields (`title`/`note`/`summary`) are returned as `null`, not `""`.
+- `content_format` / `content_chars` / `content_saved_at` describe the optional
+  original-content snapshot (`"markdown"` or `"text"`, character count, epoch
+  ms saved); they are all `null` when no snapshot exists. The snapshot body is
+  **not** included in item responses — fetch it via
+  `GET /api/items/:id/content`.
 
 ### `POST /api/items` — create
 
 Body: `url` (required, non-empty string; not required to be http/https),
-optional `title`, `note`, `tags` (string array), `priority` (integer).
-`is_read` / `summary` / `archived` are **ignored** on create. Returns `201`
-with the created item. No de-duplication — the same URL may be added repeatedly.
+optional `title`, `note`, `tags` (string array), `priority` (integer), plus an
+optional original-content snapshot via `content` (non-empty string) and
+`content_format` (`"markdown"` | `"text"`, default `"text"`). The snapshot is
+saved atomically with the item. `is_read` / `summary` / `archived` are
+**ignored** on create. Returns `201` with the created item. No de-duplication —
+the same URL may be added repeatedly.
 
 **Per-site URL canonicalization.** On create, the stored `url` is passed through
 site-specific canonicalization rules (in `src/canonicalize/`) so the persisted
@@ -197,6 +212,7 @@ Query params:
 | `read`        | `true` \| `false`                                  | |
 | `archived`    | `false` (default) \| `true` \| `all`               | default hides archived |
 | `has_summary` | `true` \| `false`                                  | `false` = summary NULL or empty |
+| `has_content` | `true` \| `false`                                  | whether an original-content snapshot exists |
 | `q`           | keyword                                           | LIKE substring across url/title/note/summary |
 | `sort`        | `added_desc` (default) \| `added_asc` \| `random`  | non-random sorts have `id` tiebreak |
 | `limit`       | default 50 (10 for random), hard cap 200          | over cap is clamped, not an error |
@@ -212,7 +228,8 @@ Invalid enum/boolean/integer params return `400`.
 ### `PATCH /api/items/:id` — update
 
 Body: any subset of `title`, `note`, `summary`, `priority`, `is_read`, `tags`,
-`archived`. Only provided fields change.
+`archived`. Only provided fields change. Snapshot content is not changed via
+PATCH; use the `/api/items/:id/content` endpoints below.
 
 - `is_read` `false→true` sets `read_at`; `true→false` clears it.
 - `archived` `true` sets `archived_at` (if not already archived); `false` clears
@@ -223,12 +240,121 @@ Body: any subset of `title`, `note`, `summary`, `priority`, `is_read`, `tags`,
 ### `DELETE /api/items/:id` — soft delete (archive)
 
 Equivalent to `PATCH {archived:true}`; the item stays in the DB.
-`DELETE /api/items/:id?hard=true` permanently deletes (cascades `item_tags`).
+`DELETE /api/items/:id?hard=true` permanently deletes (cascades `item_tags` and
+any snapshot in `item_contents`).
 
 ### `GET /api/tags` — tags with counts
 
 Returns `[{ "name": "...", "count": N }, ...]`. Counts only active
 (non-archived) items by default; pass `archived=all` to count everything.
+
+### Original-content snapshots
+
+Snapshots are optional plain-text bodies storing the page's original content as
+markdown or text. There is **no full-text index**; `q=` searches only
+`url`/`title`/`note`/`summary`. Storage is the 1:1 `item_contents` table
+(cascades on hard delete).
+
+- `POST /api/items` — can create the snapshot together with the item via
+  `content` + `content_format` (see above).
+- `GET /api/items/:id/content` — returns
+  `{ "item_id", "content", "content_format", "saved_at" }`. `404` if the item
+  does not exist or has no snapshot. Follows the same read-auth rules as every
+  other GET (`LATER_AUTH_READ`).
+- `PUT /api/items/:id/content` — create or replace the snapshot. **Requires
+  Bearer token.** Body: `{ "content": "...", "content_format": "markdown" | "text" }`;
+  `content_format` is optional and defaults to `"text"`. `content` must be a
+  non-empty string; invalid format/empty content => `400`. Returns the updated
+  item (metadata only).
+- `DELETE /api/items/:id/content` — remove the snapshot. **Requires Bearer
+  token.** Returns the updated item; idempotent for an existing item. `404` if
+  the item does not exist.
+
+Request bodies (including snapshot `content`) are capped by the JSON body guard
+at 5 MiB.
+
+## Backend auto-snapshots
+
+The server can automatically fetch and store original-content snapshots for
+newly created items whose URL matches configured rules. This covers links
+arriving from RSS/HN/other automation (including WeChat official-account
+articles) that never pass through the browser extension.
+
+Configure via environment variables on the `later` server (see `.env.example`
+and `docker-compose.yml`):
+
+- `SNAPSHOT_DOMAINS_FILE` — path to a rules file, default
+  `./data/snapshot-domains.txt` (inside the Docker data volume). One wildcard
+  pattern per line; blank lines and lines starting with `#` are ignored. The
+  file is read on each new item creation, so edits take effect without a
+  restart. A missing or empty file disables the feature.
+- `SNAPSHOT_FORMAT` — `markdown` (default) or `text`.
+
+Rule matching (`*` = any characters, `?` = one character, case-insensitive):
+
+- No `/` — matched against the hostname: `mp.weixin.qq.com` (exact host),
+  `*.weixin.qq.com` (any subdomain).
+- Contains `/` — matched against `host + path + query`: `mp.weixin.qq.com/s/*`
+  (any WeChat article link), `*.example.com/blog/*`; a leading `/` matches the
+  path only (`/blog/*` on any host).
+- Starts with a scheme — matched against the full URL:
+  `https://example.com/blog/*`.
+
+Example `data/snapshot-domains.txt`:
+
+```
+mp.weixin.qq.com
+*.weixin.qq.com
+mp.weixin.qq.com/s/*
+https://example.com/blog/*
+```
+
+When `POST /api/items` creates an item with no snapshot and a matching URL, the
+server asynchronously performs a plain HTTP GET (browser-like User-Agent,
+20s timeout) and saves the extracted content via the snapshot storage. It
+supports WeChat pages (`#activity-name`, `#js_name`, `#publish_time`,
+`#js_content`) and generic pages (`<article>`, `<main>`, `<body>`), converting
+HTML to Markdown or plain text. Items created with an inline `content` are
+never fetched or overwritten; an existing snapshot is also never overwritten
+(so a concurrent extension upload wins). If the item has no `title`, the
+fetched page title fills it. Fetch/extraction failures are logged and leave the
+item without a snapshot; there is no automatic retry or backfill of older
+items, and no JavaScript rendering (pages that need login/captcha/JS should
+still use the extension). Extracted snapshot bodies are capped at 500k chars.
+
+## Firefox extension (`extension/`)
+
+A Manifest V2 Firefox extension captures the page content from inside the
+browser and sends it to `later`. It has no dependencies and does not need a
+build step.
+
+**Load:** open `about:debugging#/runtime/this-firefox` → *Load Temporary
+Add-on* → select `extension/manifest.json` (reload the page after installing so
+content scripts are injected; for a permanent install package/sign the folder).
+Click the toolbar button to configure:
+
+- **later base URL** (default `http://127.0.0.1:8787`) and **Bearer token**.
+- **Domains for automatic snapshots**, one rule per line (lines starting with
+  `#` are ignored). A rule can be a hostname (`mp.weixin.qq.com`, subdomains
+  included), a `host/path` prefix (`mp.weixin.qq.com/s/`), or a full
+  `https://...` URL prefix.
+- **Snapshot format**: `markdown` (default) or `text`, and the auto-capture
+  toggle.
+
+When a matching page finishes loading, the content script extracts readable
+content (title/account/publish-time header plus body; WeChat articles use
+`#js_content` and friends) and the background script either creates the item
+with the snapshot or attaches/replaces it on an existing exact-URL item. Auto
+capture skips pages whose snapshot already exists, content that is too short,
+and WeChat deleted/verification pages without article content.
+
+Right-click menu: **Save page snapshot to later** captures the whole page and
+overwrites any existing snapshot; **Save selection to later** sends the selected
+text as a `text` snapshot (with title/url header). The toolbar badge shows `✓`
+after a save and `!` on failure (see the extension console for details). All
+writes use the configured Bearer token. The extension and backend auto-snapshot
+rules can be used together: extension auto-capture skips items that already have
+a snapshot, and backend auto-fetch skips items created with inline content.
 
 ## External summary service
 

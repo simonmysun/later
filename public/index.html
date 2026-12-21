@@ -56,6 +56,17 @@
   #toast.show { opacity:.95; }
   textarea { width:100%; min-height:48px; resize:vertical; }
   .star { color:#f59e0b; }
+  .snap-badge { color:var(--ok); border-color:var(--ok); }
+  #snap-modal { position:fixed; inset:0; background:rgba(0,0,0,.55);
+    display:none; align-items:center; justify-content:center; padding:16px; z-index:10; }
+  #snap-modal.open { display:flex; }
+  .snap-panel { background:var(--card); border:1px solid var(--border); border-radius:8px;
+    width:min(900px, 100%); max-height:90vh; display:flex; flex-direction:column; }
+  .snap-head { display:flex; gap:8px; align-items:center; padding:10px 12px;
+    border-bottom:1px solid var(--border); }
+  .snap-head h2 { margin:0; font-size:15px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .snap-body { margin:0; padding:12px; overflow:auto; white-space:pre-wrap;
+    word-break:break-word; font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace; }
 </style>
 </head>
 <body>
@@ -108,6 +119,9 @@
       <label>summary
         <select id="f-summary"><option value="">any</option><option value="true">has</option><option value="false">missing</option></select>
       </label>
+      <label>snapshot
+        <select id="f-content"><option value="">any</option><option value="true">has</option><option value="false">missing</option></select>
+      </label>
       <label>sort
         <select id="f-sort"><option value="added_desc">newest</option><option value="added_asc">oldest</option><option value="random">random</option></select>
       </label>
@@ -135,6 +149,17 @@
   <div class="pager" id="pager"></div>
 </main>
 
+<div id="snap-modal" role="dialog" aria-modal="true">
+  <div class="snap-panel">
+    <div class="snap-head">
+      <h2 id="snap-title"></h2>
+      <button id="snap-download">Download</button>
+      <button id="snap-close">Close</button>
+    </div>
+    <pre class="snap-body" id="snap-body"></pre>
+  </div>
+</div>
+
 <div id="toast"></div>
 
 <script>
@@ -148,7 +173,10 @@ const SUMMARY_FAIL_PREFIX = "[auto-summary-failed]";
 
 // ---- token persistence ----
 $("token").value = localStorage.getItem("later_token") || "";
-$("token").addEventListener("change", () => localStorage.setItem("later_token", $("token").value));
+$("token").addEventListener("change", () => {
+  localStorage.setItem("later_token", $("token").value);
+  load();
+});
 
 function toast(msg) {
   const t = $("toast"); t.textContent = msg; t.classList.add("show");
@@ -159,7 +187,7 @@ async function api(method, path, body) {
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const token = $("token").value.trim();
-  if (token && method !== "GET") headers["Authorization"] = "Bearer " + token;
+  if (token) headers["Authorization"] = "Bearer " + token;
   const res = await fetch(path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
@@ -185,6 +213,7 @@ function buildQuery() {
   const read = $("f-read").value; if (read) p.set("read", read);
   p.set("archived", $("f-archived").value);
   const summary = $("f-summary").value; if (summary) p.set("has_summary", summary);
+  const content = $("f-content").value; if (content) p.set("has_content", content);
   const sort = $("f-sort").value; p.set("sort", sort);
   const limit = $("f-limit").value; if (limit) p.set("limit", limit);
   if ($("f-untagged").checked) p.set("untagged", "true");
@@ -266,6 +295,7 @@ function renderItem(it) {
       <span>${fmt(it.added_at)}</span>
       ${it.is_read ? `<span>read ${fmt(it.read_at)}</span>` : "<span>unread</span>"}
       ${it.archived_at ? `<span>archived</span>` : ""}
+      ${it.content_format ? `<span class="tag snap-badge" title="saved ${esc(fmt(it.content_saved_at))}">snapshot: ${esc(it.content_format)} · ${it.content_chars} chars</span>` : ""}
     </div>
     <div class="taglist" style="margin-top:6px;">${tagsHtml}</div>
     ${it.note ? `<div class="summary">${esc(it.note)}</div>` : ""}
@@ -287,6 +317,14 @@ function renderItem(it) {
     mkBtn(it.archived_at ? "restore" : "archive", "", async () => {
       await mutate(it.id, { archived: !it.archived_at });
     }),
+    ...(it.content_format ? [
+      mkBtn("view snapshot", "", () => openSnapshot(it)),
+      mkBtn("delete snapshot", "danger", async () => {
+        if (!confirm("Delete the saved snapshot for this item?")) return;
+        try { await api("DELETE", `/api/items/${it.id}/content`); toast("Snapshot deleted"); load(); }
+        catch (e) { toast(e.message); }
+      }),
+    ] : []),
     mkBtn("edit", "", () => editItem(it)),
     mkBtn("delete", "danger", async () => {
       if (!confirm("Archive (soft delete) this item?")) return;
@@ -301,6 +339,42 @@ function renderItem(it) {
   );
   return el;
 }
+
+// ---- snapshot viewer ----
+let currentSnapshot = null;
+
+function openSnapshotModal(title, content, format) {
+  currentSnapshot = { title, content, format };
+  $("snap-title").textContent = title;
+  $("snap-body").textContent = content;
+  $("snap-modal").classList.add("open");
+}
+
+async function openSnapshot(it) {
+  try {
+    const snap = await api("GET", `/api/items/${it.id}/content`);
+    openSnapshotModal(it.title || it.url, snap.content, snap.content_format);
+  } catch (e) { toast(e.message); }
+}
+
+$("snap-close").onclick = () => $("snap-modal").classList.remove("open");
+$("snap-modal").onclick = (ev) => { if (ev.target === $("snap-modal")) $("snap-modal").classList.remove("open"); };
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") $("snap-modal").classList.remove("open");
+});
+$("snap-download").onclick = () => {
+  if (!currentSnapshot) return;
+  const ext = currentSnapshot.format === "markdown" ? "md" : "txt";
+  const name = (currentSnapshot.title || "snapshot").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 80);
+  const blob = new Blob([currentSnapshot.content], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${name || "snapshot"}.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(a.href);
+};
 
 async function mutate(id, patch) {
   try { await api("PATCH", `/api/items/${id}`, patch); load(); }
@@ -396,7 +470,7 @@ $("apply-btn").onclick = () => { state.offset = 0; load(); };
 $("reset-btn").onclick = () => {
   ["f-domain","f-q","f-from","f-to"].forEach((id) => $(id).value = "");
   $("f-tagmode").value = "or"; $("f-read").value = ""; $("f-archived").value = "false";
-  $("f-summary").value = ""; $("f-sort").value = "added_desc"; $("f-limit").value = "50";
+  $("f-summary").value = ""; $("f-content").value = ""; $("f-sort").value = "added_desc"; $("f-limit").value = "50";
   $("f-untagged").checked = false; state.selectedTags.clear(); state.offset = 0; load();
 };
 

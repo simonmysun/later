@@ -14,6 +14,8 @@ const LIMIT_HARD_CAP = 200;
 const DEFAULT_LIMIT = 50;
 const DEFAULT_RANDOM_LIMIT = 10;
 
+export type ContentFormat = "markdown" | "text";
+
 /** Public JSON shape returned by every endpoint that returns an item. */
 export interface ItemResponse {
   id: number;
@@ -27,6 +29,12 @@ export interface ItemResponse {
   added_at: number;
   read_at: number | null;
   archived_at: number | null;
+  /** Format of the optional original-content snapshot, or null when absent. */
+  content_format: ContentFormat | null;
+  /** Character count of the snapshot (content itself is fetched separately). */
+  content_chars: number | null;
+  /** Epoch ms when the snapshot was last saved, or null when absent. */
+  content_saved_at: number | null;
   tags: string[];
 }
 
@@ -42,9 +50,26 @@ interface ItemRow {
   added_at: number;
   read_at: number | null;
   archived_at: number | null;
+  content_format: string | null;
+  content_chars: number | null;
+  content_saved_at: number | null;
 }
 
+/** Item query with the optional snapshot metadata joined in (content body excluded). */
+const ITEM_SELECT = `
+  SELECT i.*,
+         c.content_format AS content_format,
+         c.saved_at       AS content_saved_at,
+         CASE WHEN c.item_id IS NULL THEN NULL ELSE length(c.content) END AS content_chars
+  FROM items i
+  LEFT JOIN item_contents c ON c.item_id = i.id
+`;
+
 function rowToResponse(row: ItemRow, tags: string[]): ItemResponse {
+  const format =
+    row.content_format === "markdown" || row.content_format === "text"
+      ? (row.content_format as ContentFormat)
+      : null;
   return {
     id: row.id,
     url: row.url,
@@ -57,6 +82,9 @@ function rowToResponse(row: ItemRow, tags: string[]): ItemResponse {
     added_at: row.added_at,
     read_at: row.read_at ?? null,
     archived_at: row.archived_at ?? null,
+    content_format: format,
+    content_chars: row.content_chars == null ? null : Number(row.content_chars),
+    content_saved_at: row.content_saved_at ?? null,
     tags,
   };
 }
@@ -95,6 +123,8 @@ export interface CreateItemInput {
   note?: unknown;
   tags?: unknown;
   priority?: unknown;
+  content?: unknown;
+  content_format?: unknown;
 }
 
 export function createItem(db: DB, input: CreateItemInput): ItemResponse {
@@ -120,6 +150,15 @@ export function createItem(db: DB, input: CreateItemInput): ItemResponse {
 
   const addedAt = Date.now();
 
+  // Optional original-content snapshot, validated before opening the transaction.
+  let snapshot: { content: string; format: ContentFormat } | null = null;
+  if (input.content !== undefined && input.content !== null) {
+    snapshot = {
+      content: normalizeContent(input.content),
+      format: normalizeContentFormat(input.content_format),
+    };
+  }
+
   db.exec("BEGIN");
   try {
     const res = db
@@ -133,6 +172,12 @@ export function createItem(db: DB, input: CreateItemInput): ItemResponse {
       const tagId = upsertTag(db, name);
       db.prepare("INSERT OR IGNORE INTO item_tags(item_id, tag_id) VALUES(?, ?)").run(id, tagId);
     }
+    if (snapshot) {
+      db.prepare(
+        `INSERT INTO item_contents(item_id, content, content_format, saved_at)
+         VALUES(?, ?, ?, ?)`,
+      ).run(id, snapshot.content, snapshot.format, addedAt);
+    }
     db.exec("COMMIT");
     return getItem(db, id)!;
   } catch (err) {
@@ -144,7 +189,7 @@ export function createItem(db: DB, input: CreateItemInput): ItemResponse {
 // ---- read ----
 
 export function getItem(db: DB, id: number): ItemResponse | null {
-  const row = db.prepare("SELECT * FROM items WHERE id = ?").get(id) as unknown as
+  const row = db.prepare(`${ITEM_SELECT} WHERE i.id = ?`).get(id) as unknown as
     | ItemRow
     | undefined;
   if (!row) return null;
@@ -162,6 +207,7 @@ export interface ListQuery {
   read?: boolean;
   archived: "false" | "true" | "all";
   has_summary?: boolean;
+  has_content?: boolean;
   q?: string;
   sort: "added_desc" | "added_asc" | "random";
   limit?: number;
@@ -216,6 +262,11 @@ function buildWhere(q: ListQuery): { clause: string; params: SQLInputValue[] } {
   } else if (q.has_summary === false) {
     conds.push("(i.summary IS NULL OR i.summary = '')");
   }
+  if (q.has_content === true) {
+    conds.push("i.id IN (SELECT item_id FROM item_contents)");
+  } else if (q.has_content === false) {
+    conds.push("NOT EXISTS (SELECT 1 FROM item_contents c WHERE c.item_id = i.id)");
+  }
   if (q.q !== undefined && q.q !== "") {
     conds.push(
       "(i.url LIKE ? ESCAPE '\\' OR i.title LIKE ? ESCAPE '\\' OR i.note LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\')",
@@ -266,7 +317,7 @@ export function listItems(db: DB, q: ListQuery): ListResult {
   if (q.sort === "random") {
     const limit = clampLimit(q.limit ?? DEFAULT_RANDOM_LIMIT);
     const rows = db
-      .prepare(`SELECT * FROM items i ${clause} ORDER BY RANDOM() LIMIT ?`)
+      .prepare(`${ITEM_SELECT} ${clause} ORDER BY RANDOM() LIMIT ?`)
       .all(...params, limit) as unknown as ItemRow[];
     return { items: assemble(db, rows) };
   }
@@ -277,7 +328,7 @@ export function listItems(db: DB, q: ListQuery): ListResult {
   const offset = q.offset ?? 0;
 
   const rows = db
-    .prepare(`SELECT * FROM items i ${clause} ${orderBy} LIMIT ? OFFSET ?`)
+    .prepare(`${ITEM_SELECT} ${clause} ${orderBy} LIMIT ? OFFSET ?`)
     .all(...params, limit, offset) as unknown as ItemRow[];
 
   const countRow = db.prepare(`SELECT COUNT(*) AS n FROM items i ${clause}`).get(...params) as {
@@ -311,7 +362,7 @@ export interface UpdateItemInput {
 
 export function updateItem(db: DB, id: number, input: UpdateItemInput): ItemResponse | null {
   const existing = db.prepare("SELECT * FROM items WHERE id = ?").get(id) as unknown as
-    | ItemRow
+    | Omit<ItemRow, "content_format" | "content_chars" | "content_saved_at">
     | undefined;
   if (!existing) return null;
 
@@ -400,6 +451,73 @@ function coerceBoolInput(v: unknown, name: string): boolean {
   if (v === 1) return true;
   if (v === 0) return false;
   throw badRequest(`${name} must be a boolean`);
+}
+
+// ---- original-content snapshots ----
+
+export interface ItemContentResponse {
+  item_id: number;
+  content: string;
+  content_format: ContentFormat;
+  saved_at: number;
+}
+
+function normalizeContent(v: unknown): string {
+  if (typeof v !== "string") throw badRequest("content must be a string");
+  if (v.trim() === "") throw badRequest("content must not be empty");
+  return v;
+}
+
+function normalizeContentFormat(v: unknown): ContentFormat {
+  if (v === undefined || v === null) return "text";
+  if (v === "markdown" || v === "text") return v;
+  throw badRequest('content_format must be "markdown" or "text"');
+}
+
+/** Get the snapshot for an item, or null if the item has none. */
+export function getItemContent(db: DB, id: number): ItemContentResponse | null {
+  const row = db
+    .prepare("SELECT item_id, content, content_format, saved_at FROM item_contents WHERE item_id = ?")
+    .get(id) as unknown as
+    | { item_id: number; content: string; content_format: string; saved_at: number }
+    | undefined;
+  if (!row) return null;
+  return {
+    item_id: row.item_id,
+    content: row.content,
+    content_format: row.content_format === "markdown" ? "markdown" : "text",
+    saved_at: row.saved_at,
+  };
+}
+
+/** Create/replace the snapshot for an item. Returns null if the item does not exist. */
+export function setItemContent(
+  db: DB,
+  id: number,
+  content: unknown,
+  contentFormat: unknown,
+): ItemResponse | null {
+  const value = normalizeContent(content);
+  const format = normalizeContentFormat(contentFormat);
+  const exists = db.prepare("SELECT 1 AS x FROM items WHERE id = ?").get(id);
+  if (!exists) return null;
+  db.prepare(
+    `INSERT INTO item_contents(item_id, content, content_format, saved_at)
+     VALUES(?, ?, ?, ?)
+     ON CONFLICT(item_id) DO UPDATE SET
+       content = excluded.content,
+       content_format = excluded.content_format,
+       saved_at = excluded.saved_at`,
+  ).run(id, value, format, Date.now());
+  return getItem(db, id);
+}
+
+/** Remove the snapshot for an item. Returns null if the item does not exist. */
+export function clearItemContent(db: DB, id: number): ItemResponse | null {
+  const exists = db.prepare("SELECT 1 AS x FROM items WHERE id = ?").get(id);
+  if (!exists) return null;
+  db.prepare("DELETE FROM item_contents WHERE item_id = ?").run(id);
+  return getItem(db, id);
 }
 
 // ---- delete ----

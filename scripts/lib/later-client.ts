@@ -8,8 +8,8 @@
  *
  * Config (env):
  *   LATER_BASE_URL   default http://127.0.0.1:8787
- *   LATER_TOKEN      required for writes (POST/PATCH); reads work without it
- *                    unless the server has LATER_AUTH_READ=true.
+ *   LATER_TOKEN      required for writes (POST/PATCH); when set it is also sent
+ *                    on reads (needed when the server has LATER_AUTH_READ=true).
  */
 
 export interface Item {
@@ -90,7 +90,8 @@ export class LaterClient {
   ): Promise<Response> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    if (auth) headers["Authorization"] = `Bearer ${this.requireToken()}`;
+    const token = auth ? this.requireToken() : this.token;
+    if (token) headers["Authorization"] = `Bearer ${token}`;
 
     let lastErr: unknown;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {

@@ -1,0 +1,32 @@
+{
+  "manifest_version": 2,
+  "name": "later snapshot",
+  "version": "0.1.0",
+  "description": "Save page snapshots (markdown or plain text) to the local later reading list.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "later-snapshot@simonmysun",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": ["storage", "contextMenus", "tabs", "<all_urls>"],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": false
+  },
+  "browser_action": {
+    "default_title": "later snapshot",
+    "default_popup": "options.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "browser_style": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

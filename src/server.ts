@@ -5,10 +5,18 @@ import { dirname, join, normalize } from "node:path";
 
 import { getDb, closeDb } from "./db.ts";
 import {
+  autoSnapshotItem,
+  shouldAutoSnapshot,
+  snapshotFormatFromEnv,
+} from "./autosnapshot.ts";
+import {
+  clearItemContent,
   createItem,
   getItem,
+  getItemContent,
   hardDeleteItem,
   listItems,
+  setItemContent,
   softDeleteItem,
   updateItem,
   type ListQuery,
@@ -91,6 +99,7 @@ function parseListQuery(sp: URLSearchParams): ListQuery {
   const to = parseOptionalNonNegInt(sp.get("to"), "to");
   const read = parseBool(sp.get("read"), "read");
   const has_summary = parseBool(sp.get("has_summary"), "has_summary");
+  const has_content = parseBool(sp.get("has_content"), "has_content");
 
   const qRaw = sp.get("q");
   const q = qRaw !== null && qRaw !== "" ? qRaw : undefined;
@@ -109,6 +118,7 @@ function parseListQuery(sp: URLSearchParams): ListQuery {
     read,
     archived,
     has_summary,
+    has_content,
     q,
     sort,
     limit,
@@ -158,7 +168,24 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
         note: body.note,
         tags: body.tags,
         priority: body.priority,
+        content: body.content,
+        content_format: body.content_format,
       });
+      if (!item.content_format && shouldAutoSnapshot(item.url)) {
+        const format = snapshotFormatFromEnv();
+        void autoSnapshotItem(db, item, { format })
+          .then((outcome) => {
+            if (outcome.saved) {
+              // eslint-disable-next-line no-console
+              console.log(`auto snapshot saved: ${item.url}`);
+            }
+          })
+          .catch((err: unknown) => {
+            const message = err instanceof Error ? err.message : String(err);
+            // eslint-disable-next-line no-console
+            console.error(`auto snapshot failed: ${item.url}: ${message}`);
+          });
+      }
       return sendJson(res, 201, item);
     }
 
@@ -187,6 +214,32 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
           return sendJson(res, 200, { ok: true, hard: true });
         }
         const item = softDeleteItem(db, id);
+        if (!item) throw notFound("item not found");
+        return sendJson(res, 200, item);
+      }
+      throw new HttpError(405, "method not allowed");
+    }
+
+    // /api/items/:id/content — optional original-content snapshot
+    const contentMatch = /^\/api\/items\/(\d+)\/content$/.exec(path);
+    if (contentMatch) {
+      const id = Number(contentMatch[1]);
+      if (method === "GET") {
+        if (!getItem(db, id)) throw notFound("item not found");
+        const snapshot = getItemContent(db, id);
+        if (!snapshot) throw notFound("no snapshot for item");
+        return sendJson(res, 200, snapshot);
+      }
+      if (method === "PUT") {
+        requireToken(req);
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const item = setItemContent(db, id, body.content, body.content_format);
+        if (!item) throw notFound("item not found");
+        return sendJson(res, 200, item);
+      }
+      if (method === "DELETE") {
+        requireToken(req);
+        const item = clearItemContent(db, id);
         if (!item) throw notFound("item not found");
         return sendJson(res, 200, item);
       }

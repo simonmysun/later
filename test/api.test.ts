@@ -340,3 +340,165 @@ test("404 for unknown item and endpoint", async () => {
   assert.equal((await req("GET", "/api/items/999999")).status, 404);
   assert.equal((await req("GET", "/api/nope")).status, 404);
 });
+
+test("18. snapshot: create with content; list has metadata only; GET content returns body", async () => {
+  const content = "# Snapshot Title\n\nHello **world**.\n\n- a\n- b\n";
+  const r = await AUTH("POST", "/api/items", {
+    url: "https://snap.test/with-content",
+    title: "Snap",
+    content,
+    content_format: "markdown",
+  });
+  assert.equal(r.status, 201);
+  assert.equal(r.json.content_format, "markdown");
+  assert.equal(r.json.content_chars, content.length);
+  assert.equal(typeof r.json.content_saved_at, "number");
+
+  const list = await req("GET", "/api/items?domain=snap.test&has_content=true");
+  assert.equal(list.status, 200);
+  const listed = list.json.items.find((i: any) => i.id === r.json.id);
+  assert.ok(listed);
+  assert.equal(listed.content_format, "markdown");
+  assert.equal(listed.content_chars, content.length);
+  assert.equal(typeof listed.content_saved_at, "number");
+  assert.equal(listed.content, undefined);
+
+  const got = await req("GET", `/api/items/${r.json.id}/content`);
+  assert.equal(got.status, 200);
+  assert.equal(got.json.item_id, r.json.id);
+  assert.equal(got.json.content, content);
+  assert.equal(got.json.content_format, "markdown");
+  assert.equal(got.json.saved_at, r.json.content_saved_at);
+});
+
+test("19. snapshot: item without snapshot has null metadata; GET content => 404", async () => {
+  const r = await AUTH("POST", "/api/items", { url: "https://snap.test/no-content" });
+  assert.equal(r.status, 201);
+  assert.equal(r.json.content_format, null);
+  assert.equal(r.json.content_chars, null);
+  assert.equal(r.json.content_saved_at, null);
+  const got = await req("GET", `/api/items/${r.json.id}/content`);
+  assert.equal(got.status, 404);
+});
+
+test("20. snapshot PUT requires token, validates input, replaces content/format", async () => {
+  const r = await AUTH("POST", "/api/items", { url: "https://snap.test/put" });
+  const id = r.json.id;
+
+  const noTok = await req("PUT", `/api/items/${id}/content`, { content: "secret text" });
+  assert.equal(noTok.status, 401);
+  const wrongTok = await req("PUT", `/api/items/${id}/content`, { content: "secret text" }, "nope");
+  assert.equal(wrongTok.status, 401);
+
+  const put1 = await AUTH("PUT", `/api/items/${id}/content`, {
+    content: "line1\nline2\n",
+    content_format: "text",
+  });
+  assert.equal(put1.status, 200);
+  assert.equal(put1.json.content_format, "text");
+  assert.equal(put1.json.content_chars, "line1\nline2\n".length);
+  // default format when omitted is text
+  const got1 = await req("GET", `/api/items/${id}/content`);
+  assert.equal(got1.status, 200);
+  assert.equal(got1.json.content, "line1\nline2\n");
+  assert.equal(got1.json.content_format, "text");
+
+  const putDefault = await AUTH("PUT", `/api/items/${id}/content`, { content: "plain" });
+  assert.equal(putDefault.status, 200);
+  assert.equal(putDefault.json.content_format, "text");
+
+  const put2 = await AUTH("PUT", `/api/items/${id}/content`, {
+    content: "replace with markdown",
+    content_format: "markdown",
+  });
+  assert.equal(put2.status, 200);
+  assert.equal(put2.json.content_format, "markdown");
+  assert.equal(put2.json.content_chars, "replace with markdown".length);
+  const got2 = await req("GET", `/api/items/${id}/content`);
+  assert.equal(got2.json.content, "replace with markdown");
+  assert.equal(got2.json.content_format, "markdown");
+
+  // validation
+  const badFormat = await AUTH("PUT", `/api/items/${id}/content`, {
+    content: "x",
+    content_format: "html",
+  });
+  assert.equal(badFormat.status, 400);
+  const blank = await AUTH("PUT", `/api/items/${id}/content`, { content: "   \n" });
+  assert.equal(blank.status, 400);
+  const missing = await AUTH("PUT", `/api/items/${id}/content`, {});
+  assert.equal(missing.status, 400);
+  const noItem = await AUTH("PUT", "/api/items/999999/content", { content: "x" });
+  assert.equal(noItem.status, 404);
+});
+
+test("21. snapshot DELETE requires token and clears snapshot", async () => {
+  const r = await AUTH("POST", "/api/items", {
+    url: "https://snap.test/delete",
+    content: "to be removed",
+    content_format: "text",
+  });
+  const id = r.json.id;
+
+  const noTok = await req("DELETE", `/api/items/${id}/content`);
+  assert.equal(noTok.status, 401);
+
+  const del = await AUTH("DELETE", `/api/items/${id}/content`);
+  assert.equal(del.status, 200);
+  assert.equal(del.json.content_format, null);
+  assert.equal(del.json.content_chars, null);
+  assert.equal(del.json.content_saved_at, null);
+
+  const got = await req("GET", `/api/items/${id}/content`);
+  assert.equal(got.status, 404);
+
+  const delMissingItem = await AUTH("DELETE", "/api/items/999999/content");
+  assert.equal(delMissingItem.status, 404);
+});
+
+test("22. snapshot create validation: empty/non-string content and bad format => 400", async () => {
+  const empty = await AUTH("POST", "/api/items", {
+    url: "https://snap.test/bad1",
+    content: "  \n ",
+  });
+  assert.equal(empty.status, 400);
+  const notString = await AUTH("POST", "/api/items", {
+    url: "https://snap.test/bad2",
+    content: 123,
+  });
+  assert.equal(notString.status, 400);
+  const badFormat = await AUTH("POST", "/api/items", {
+    url: "https://snap.test/bad3",
+    content: "ok",
+    content_format: "html",
+  });
+  assert.equal(badFormat.status, 400);
+});
+
+test("23. has_content filter + hard delete cascades snapshot row", async () => {
+  const withC = await AUTH("POST", "/api/items", {
+    url: "https://snap.test/filter-with",
+    content: "abc",
+    content_format: "text",
+  });
+  const withoutC = await AUTH("POST", "/api/items", { url: "https://snap.test/filter-without" });
+
+  const yes = await req("GET", "/api/items?domain=snap.test&has_content=true");
+  const yesIds = new Set(yes.json.items.map((i: any) => i.id));
+  assert.ok(yesIds.has(withC.json.id));
+  assert.ok(!yesIds.has(withoutC.json.id));
+
+  const no = await req("GET", "/api/items?domain=snap.test&has_content=false");
+  const noIds = new Set(no.json.items.map((i: any) => i.id));
+  assert.ok(noIds.has(withoutC.json.id));
+  assert.ok(!noIds.has(withC.json.id));
+
+  const del = await AUTH("DELETE", `/api/items/${withC.json.id}?hard=true`);
+  assert.equal(del.status, 200);
+  assert.equal((await req("GET", `/api/items/${withC.json.id}/content`)).status, 404);
+  const db = getDb();
+  const row = db
+    .prepare("SELECT COUNT(*) AS n FROM item_contents WHERE item_id = ?")
+    .get(withC.json.id) as unknown as { n: number };
+  assert.equal(Number(row.n), 0);
+});

@@ -57,6 +57,13 @@ function migrate(d: DB): void {
       PRIMARY KEY (item_id, tag_id)
     ) STRICT;
 
+    CREATE TABLE IF NOT EXISTS item_contents (
+      item_id        INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+      content        TEXT NOT NULL,
+      content_format TEXT NOT NULL,
+      saved_at       INTEGER NOT NULL
+    ) STRICT;
+
     CREATE INDEX IF NOT EXISTS idx_items_added_at    ON items(added_at);
     CREATE INDEX IF NOT EXISTS idx_items_domain      ON items(domain);
     CREATE INDEX IF NOT EXISTS idx_items_is_read     ON items(is_read);

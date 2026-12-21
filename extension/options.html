@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>later snapshot</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 13px/1.5 system-ui, sans-serif; margin: 0; padding: 12px; min-width: 340px; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  label { display: block; margin: 0 0 10px; }
+  .label { display: block; font-weight: 600; margin-bottom: 3px; }
+  .hint { color: #888; font-size: 11px; margin-top: 2px; }
+  input[type="text"], input[type="password"], textarea, select {
+    width: 100%; box-sizing: border-box; font: inherit; padding: 5px 6px;
+    border: 1px solid #888; border-radius: 4px; background: transparent;
+  }
+  textarea { min-height: 86px; resize: vertical; font-family: ui-monospace, monospace; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  button { font: inherit; padding: 5px 10px; border-radius: 4px; cursor: pointer; }
+  #status { font-size: 12px; color: #2a7a2a; }
+  #status.error { color: #c22; }
+</style>
+</head>
+<body>
+<h1>later snapshot</h1>
+
+<label>
+  <span class="label">later base URL</span>
+  <input id="base-url" type="text" placeholder="http://127.0.0.1:8787" />
+</label>
+
+<label>
+  <span class="label">Bearer token</span>
+  <input id="token" type="password" autocomplete="off" placeholder="LATER_TOKEN" />
+</label>
+
+<label>
+  <span class="label">自动保存快照的域名（每行一条）</span>
+  <textarea id="domains" placeholder="mp.weixin.qq.com&#10;# 支持子域名；也可写 mp.weixin.qq.com/s/ 这样的 host/path 前缀"></textarea>
+  <div class="hint">打开匹配域名下的页面加载完成后，自动保存全文快照。以 # 开头的行会被忽略。</div>
+</label>
+
+<label>
+  <span class="label">快照格式</span>
+  <select id="format">
+    <option value="markdown">markdown</option>
+    <option value="text">text (txt)</option>
+  </select>
+</label>
+
+<label style="display:flex; align-items:center; gap:6px;">
+  <input id="auto-capture" type="checkbox" />
+  <span>页面加载后自动抓取（匹配上面的域名）</span>
+</label>
+
+<div class="row">
+  <button id="save">Save</button>
+  <button id="test">Test connection</button>
+  <span id="status"></span>
+</div>
+
+<div class="hint" style="margin-top:10px;">
+  右键菜单：页面上「Save page snapshot to later」，选中文本时「Save selection to later」。
+</div>
+
+<script src="options.js"></script>
+</body>
+</html>

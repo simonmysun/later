@@ -6,3 +6,4 @@ data/*.db-shm
 data/hn-state.json
 .env
 *.log
+data/snapshot-domains.txt

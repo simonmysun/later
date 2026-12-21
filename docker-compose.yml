@@ -16,6 +16,10 @@ services:
       DB_PATH: /app/data/later.db
       # Set to "true" to also require the token on GET requests.
       LATER_AUTH_READ: ${LATER_AUTH_READ:-false}
+      # Wildcard rules file for backend auto original-content snapshots
+      # (one pattern per line; missing/empty disables). See .env.example.
+      SNAPSHOT_DOMAINS_FILE: ${SNAPSHOT_DOMAINS_FILE:-./data/snapshot-domains.txt}
+      SNAPSHOT_FORMAT: ${SNAPSHOT_FORMAT:-markdown}
     ports:
       # Publish only to localhost on the host by default. Change to
       # "8787:8787" to expose on all host interfaces.
