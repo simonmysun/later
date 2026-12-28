@@ -117,11 +117,10 @@ services:
       LATER_TOKEN: ${LATER_TOKEN:?set LATER_TOKEN in .env}
       HN_BACKFILL_DAYS: ${HN_BACKFILL_DAYS:-3}
       HN_STORY_MIN_POINTS: ${HN_STORY_MIN_POINTS:-100}
-      HN_STORY_FORWARD_MAX: ${HN_STORY_FORWARD_MAX:-50}
       HN_COMMENTS_FORWARD_MAX: ${HN_COMMENTS_FORWARD_MAX:-30}
       # State file on the shared volume so backfill resumes across restarts.
       HN_STATE_PATH: /app/data/hn-state.json
-      HN_INTERVAL: ${HN_INTERVAL:-21600}
+      HN_INTERVAL: ${HN_INTERVAL:-3600}
     volumes:
       - ./data:/app/data
     command: >

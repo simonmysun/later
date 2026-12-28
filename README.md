@@ -571,9 +571,8 @@ node scripts/hn.ts --backfill-only         # walk cursor back k days
 node scripts/hn.ts                          # forward + backfill
 ```
 
-- **Forward stories**: Firebase `topstories.json`, take at most
-  `HN_STORY_FORWARD_MAX` ids (default 50), hydrate per id, and keep only stories
-  with `score >= HN_STORY_MIN_POINTS`.
+- **Forward stories**: Firebase `topstories.json` (all returned ids, up to 500),
+  hydrate per id, and keep every story with `score >= HN_STORY_MIN_POINTS`.
 - **Forward comments**: scrape `news.ycombinator.com/bestcomments` for comment
   ids (capped by `HN_COMMENTS_FORWARD_MAX`).
 - **Backfill stories**: Algolia `search_by_date` per day window; keeps **all**
@@ -591,7 +590,6 @@ Env:
 | ------------------------- | ------------------------ | ------- |
 | `HN_BACKFILL_DAYS`        | `3`                      | days the cursor advances per backfill run |
 | `HN_STORY_MIN_POINTS`     | `100`                    | story threshold (forward score / backfill points) |
-| `HN_STORY_FORWARD_MAX`    | `50`                     | max topstories ids inspected per forward run |
 | `HN_COMMENTS_FORWARD_MAX` | `30`                     | max forward best-comments per run |
 | `HN_STATE_PATH`           | `./data/hn-state.json`   | cursor + last-run state file |
 
