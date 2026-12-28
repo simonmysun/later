@@ -9,10 +9,13 @@
  * Two phases:
  *   Forward  — current top stories (Firebase topstories) + current best comments
  *              (scrape news.ycombinator.com/bestcomments).
- *   Backfill — walk a day cursor backward k days per run. Stories via Algolia
- *              search_by_date (points >= threshold, ALL matching, not top-N);
- *              comments via Wayback CDX snapshots of /bestcomments (best-effort,
- *              sparse, skip missing/503).
+ *   Backfill — stories: walk a day cursor backward k days per run via Algolia
+ *              search_by_date (points >= threshold, ALL matching, not top-N).
+ *              comments: drain a local exported id list
+ *              (HN_COMMENTS_BACKFILL_FILE, one comment id/URL per line) at
+ *              HN_COMMENTS_BACKFILL_MAX items per run, tracked by offset in
+ *              state. Export the list once from the @hntrending Telegram channel
+ *              with export-telegram-comments.ts.
  *
  * State (day cursor + last run) lives in HN_STATE_PATH (default
  * ./data/hn-state.json). RSS is stateless; HN backfill is not.
@@ -26,30 +29,38 @@
  *   HN_BACKFILL_DAYS        k, default 3
  *   HN_STORY_MIN_POINTS     story score/points threshold, default 100
  *   HN_COMMENTS_FORWARD_MAX M forward comments, default 30
+ *   HN_COMMENTS_BACKFILL_FILE  default ./data/bestcomments-backfill.txt
+ *   HN_COMMENTS_BACKFILL_MAX   N comments imported from the file per run, default 50
  *   HN_STATE_PATH           default ./data/hn-state.json
  */
 
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { LaterClient, paced, sleep } from "./lib/later-client.ts";
+import { parseCommentIdList } from "./lib/telegram-hn.ts";
 
 const FIREBASE = "https://hacker-news.firebaseio.com/v0";
 const ALGOLIA = "https://hn.algolia.com/api/v1";
 const HN_BASE = "https://news.ycombinator.com";
-const WAYBACK_CDX = "https://web.archive.org/cdx/search/cdx";
 const UA = { "User-Agent": "later-hn/0.1" };
 
 const HN_BACKFILL_DAYS = Number(process.env.HN_BACKFILL_DAYS ?? "3");
 const HN_STORY_MIN_POINTS = Number(process.env.HN_STORY_MIN_POINTS ?? "100");
 const HN_COMMENTS_FORWARD_MAX = Number(process.env.HN_COMMENTS_FORWARD_MAX ?? "30");
+const HN_COMMENTS_BACKFILL_FILE = resolve(
+  process.env.HN_COMMENTS_BACKFILL_FILE ?? "./data/bestcomments-backfill.txt",
+);
+const HN_COMMENTS_BACKFILL_MAX = Number(process.env.HN_COMMENTS_BACKFILL_MAX ?? "50");
 const HN_STATE_PATH = resolve(process.env.HN_STATE_PATH ?? "./data/hn-state.json");
 
 const DAY_MS = 86_400_000;
 
 interface HnState {
-  /** Backfill cursor: epoch ms at start of the earliest day already covered. */
+  /** Stories backfill cursor: epoch ms at start of the earliest day already covered. */
   cursor: number;
   lastRunAt?: number;
+  /** Next line offset in HN_COMMENTS_BACKFILL_FILE. */
+  commentsBackfillOffset?: number;
 }
 
 interface Args {
@@ -100,7 +111,14 @@ async function loadState(): Promise<HnState> {
     const raw = await readFile(HN_STATE_PATH, "utf8");
     const parsed = JSON.parse(raw) as Partial<HnState>;
     if (typeof parsed.cursor === "number") {
-      return { cursor: parsed.cursor, lastRunAt: parsed.lastRunAt };
+      return {
+        cursor: parsed.cursor,
+        lastRunAt: parsed.lastRunAt,
+        commentsBackfillOffset:
+          typeof parsed.commentsBackfillOffset === "number"
+            ? parsed.commentsBackfillOffset
+            : undefined,
+      };
     }
   } catch {
     /* fall through to init */
@@ -241,63 +259,46 @@ async function backfillStoriesForWindow(
   } while (page < pages);
 }
 
-interface CdxRow {
-  timestamp: string;
-  original: string;
-  statuscode: string;
-}
-
-async function waybackSnapshots(from: string, to: string): Promise<CdxRow[]> {
-  const url =
-    `${WAYBACK_CDX}?url=news.ycombinator.com/bestcomments&output=json` +
-    `&from=${from}&to=${to}`;
-  let rows: string[][];
-  try {
-    rows = await getJson<string[][]>(url);
-  } catch (e) {
-    console.error(`  wayback CDX failed: ${(e as Error).message}`);
-    return [];
-  }
-  if (!Array.isArray(rows) || rows.length <= 1) return [];
-  // First row is the header: [urlkey,timestamp,original,mimetype,statuscode,digest,length]
-  const out: CdxRow[] = [];
-  for (const r of rows.slice(1)) {
-    if (r.length < 5) continue;
-    out.push({ timestamp: r[1]!, original: r[2]!, statuscode: r[4]! });
-  }
-  return out.filter((r) => r.statuscode === "200");
-}
-
-async function backfillCommentsForWindow(
+async function backfillCommentsFromFile(
   client: LaterClient,
-  d0: number,
-  d1: number,
+  state: HnState,
   dryRun: boolean,
   counts: Counts,
 ): Promise<void> {
-  const from = yyyymmdd(d0);
-  const to = yyyymmdd(d1 - DAY_MS);
-  const snaps = await waybackSnapshots(from, to);
-  if (snaps.length === 0) {
-    console.log(`  comments backfill ${from}..${to}: no usable snapshots`);
+  let raw: string;
+  try {
+    raw = await readFile(HN_COMMENTS_BACKFILL_FILE, "utf8");
+  } catch (e) {
+    console.log(
+      `Comments backfill file unavailable (${HN_COMMENTS_BACKFILL_FILE}): ${(e as Error).message}`,
+    );
     return;
   }
-  console.log(`  comments backfill ${from}..${to}: ${snaps.length} snapshot(s)`);
-  for (const snap of snaps) {
-    const archiveUrl = `http://web.archive.org/web/${snap.timestamp}/https://news.ycombinator.com/bestcomments`;
-    let html: string;
-    try {
-      html = await getText(archiveUrl);
-    } catch (e) {
-      console.error(`    skip snapshot ${snap.timestamp}: ${(e as Error).message}`);
-      continue;
-    }
-    const ids = parseCommentIds(html);
-    await paced(ids, 40, async (id) => {
-      await addItem(client, id, undefined, ["hn", "hn-comment"], dryRun, counts);
-    });
-    await sleep(100);
+  const ids = parseCommentIdList(raw);
+  if (ids.length === 0) {
+    console.log(`Comments backfill file ${HN_COMMENTS_BACKFILL_FILE}: empty`);
+    return;
   }
+  const offset =
+    typeof state.commentsBackfillOffset === "number" && state.commentsBackfillOffset >= 0
+      ? Math.floor(state.commentsBackfillOffset)
+      : 0;
+  if (offset >= ids.length) {
+    console.log(`Comments backfill file: complete (${ids.length} ids)`);
+    return;
+  }
+  const max =
+    Number.isFinite(HN_COMMENTS_BACKFILL_MAX) && HN_COMMENTS_BACKFILL_MAX > 0
+      ? Math.floor(HN_COMMENTS_BACKFILL_MAX)
+      : 50;
+  const end = Math.min(ids.length, offset + max);
+  console.log(
+    `Comments backfill file: importing entries ${offset}..${end - 1} of ${ids.length}`,
+  );
+  for (let i = offset; i < end; i++) {
+    await addItem(client, ids[i]!, undefined, ["hn", "hn-comment"], dryRun, counts);
+  }
+  state.commentsBackfillOffset = end;
 }
 
 function yyyymmdd(ms: number): string {
@@ -372,11 +373,15 @@ async function main(): Promise<void> {
       const d1 = d0 + DAY_MS;
       console.log(`Day ${yyyymmdd(d0)}:`);
       await backfillStoriesForWindow(client, d0, d1, args.dryRun, counts);
-      await backfillCommentsForWindow(client, d0, d1, args.dryRun, counts);
     }
+    await backfillCommentsFromFile(client, state, args.dryRun, counts);
     if (!args.dryRun) {
-      await saveState({ cursor: newCursor, lastRunAt: Date.now() });
-      console.log(`State saved: cursor=${yyyymmdd(newCursor)} -> ${HN_STATE_PATH}`);
+      await saveState({ ...state, cursor: newCursor, lastRunAt: Date.now() });
+      console.log(
+        `State saved: cursor=${yyyymmdd(newCursor)}, commentsBackfillOffset=${
+          state.commentsBackfillOffset ?? 0
+        } -> ${HN_STATE_PATH}`,
+      );
     } else {
       console.log(`[dry] would advance cursor to ${yyyymmdd(newCursor)}`);
     }

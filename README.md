@@ -579,8 +579,14 @@ node scripts/hn.ts                          # forward + backfill
   ids (capped by `HN_COMMENTS_FORWARD_MAX`).
 - **Backfill stories**: Algolia `search_by_date` per day window; keeps **all**
   stories with `points >= HN_STORY_MIN_POINTS` (not top-N).
-- **Backfill comments**: Wayback CDX snapshots of `/bestcomments`
-  (best-effort — snapshots are sparse; missing/503 are skipped).
+- **Backfill comments**: drains a local comment-id list exported once from the
+  public `@hntrending` Telegram channel (`t.me/s/hntrending`), importing at most
+  `HN_COMMENTS_BACKFILL_MAX` (default 50) items per run and tracking the file
+  offset in `hn-state.json`. Export the list with
+  `node scripts/export-telegram-comments.ts --channel hntrending --out data/bestcomments-backfill.txt`
+  (one HN comment id per line, newest first; `--before`/`--append` support
+  resuming). Unlike the old Wayback source this does not depend on archive
+  snapshots.
 
 A day cursor + last-run time is persisted to `HN_STATE_PATH`
 (default `./data/hn-state.json`); each backfill run advances it by
@@ -593,7 +599,9 @@ Env:
 | `HN_BACKFILL_DAYS`        | `3`                      | days the cursor advances per backfill run |
 | `HN_STORY_MIN_POINTS`     | `100`                    | story threshold (forward score / backfill points) |
 | `HN_COMMENTS_FORWARD_MAX` | `30`                     | max forward best-comments per run |
-| `HN_STATE_PATH`           | `./data/hn-state.json`   | cursor + last-run state file |
+| `HN_COMMENTS_BACKFILL_FILE` | `./data/bestcomments-backfill.txt` | exported comment-id file for backfill |
+| `HN_COMMENTS_BACKFILL_MAX` | `50`                    | comment ids imported from the file per run |
+| `HN_STATE_PATH`           | `./data/hn-state.json`   | cursor + offset + last-run state file |
 
 ### Cron examples
 
