@@ -164,7 +164,10 @@ Every endpoint that returns an item uses the same shape:
 
 - Time fields are **epoch milliseconds** integers (or `null`). Same unit as the
   `from`/`to` query params. Format client-side with `new Date(ms)`.
-- `is_read` is a boolean. `archived_at` non-null means archived.
+- `is_read` and `archived` are **one state** (`read == archive`): setting
+  either true sets `is_read = true`, `read_at`, and `archived_at` to the same
+  timestamp; setting it false clears all three. Default list queries hide
+  read/archived items. Both field names remain as aliases for API compatibility.
 - Empty text fields (`title`/`note`/`summary`) are returned as `null`, not `""`.
 - `content_format` / `content_chars` / `content_saved_at` describe the optional
   original-content snapshot (`"markdown"` or `"text"`, character count, epoch
@@ -209,8 +212,8 @@ Query params:
 | `domain`      | exact host match                                  | `domain=` matches unparseable-URL items |
 | `url`         | exact URL match                                   | equality, not substring; used by scripts for de-dup |
 | `from` / `to` | epoch ms, inclusive range on `added_at`           | non-negative integers |
-| `read`        | `true` \| `false`                                  | |
-| `archived`    | `false` (default) \| `true` \| `all`               | default hides archived |
+| `read`        | `true` \| `false`                                  | alias of `archived` (read == archived) |
+| `archived`    | `false` (default) \| `true` \| `all`               | default hides read/archived items |
 | `has_summary` | `true` \| `false`                                  | `false` = summary NULL or empty |
 | `has_content` | `true` \| `false`                                  | whether an original-content snapshot exists |
 | `q`           | keyword                                           | LIKE substring across url/title/note/summary |
@@ -231,21 +234,22 @@ Body: any subset of `title`, `note`, `summary`, `priority`, `is_read`, `tags`,
 `archived`. Only provided fields change. Snapshot content is not changed via
 PATCH; use the `/api/items/:id/content` endpoints below.
 
-- `is_read` `false→true` sets `read_at`; `true→false` clears it.
-- `archived` `true` sets `archived_at` (if not already archived); `false` clears
-  it (restore). This is the archive/restore entry point.
+- `is_read` and `archived` are aliases of the same state: `true` marks the item
+  read + archived (sets `read_at` / `archived_at`), `false` marks it unread +
+  active (clears both timestamps). Supplying both with different values is `400`.
 - `tags` replaces the item's whole tag set.
 - `summary` empty/whitespace is normalized to `null`.
 
-### `DELETE /api/items/:id` — soft delete (archive)
+### `DELETE /api/items/:id` — permanent delete
 
-Equivalent to `PATCH {archived:true}`; the item stays in the DB.
-`DELETE /api/items/:id?hard=true` permanently deletes (cascades `item_tags` and
-any snapshot in `item_contents`).
+Deletes the item permanently (cascades `item_tags` and any snapshot in
+`item_contents`). There is no soft delete; to hide an item without losing it,
+use read/archive (`PATCH {is_read:true}` or `{archived:true}`). `?hard=true` is
+still accepted for compatibility but has no additional effect.
 
 ### `GET /api/tags` — tags with counts
 
-Returns `[{ "name": "...", "count": N }, ...]`. Counts only active
+Returns `[{ "name": "...", "count": N }, ...]`. Counts only active/unread
 (non-archived) items by default; pass `archived=all` to count everything.
 
 ### Original-content snapshots
@@ -253,7 +257,7 @@ Returns `[{ "name": "...", "count": N }, ...]`. Counts only active
 Snapshots are optional plain-text bodies storing the page's original content as
 markdown or text. There is **no full-text index**; `q=` searches only
 `url`/`title`/`note`/`summary`. Storage is the 1:1 `item_contents` table
-(cascades on hard delete).
+(cascades on delete).
 
 - `POST /api/items` — can create the snapshot together with the item via
   `content` + `content_format` (see above).

@@ -142,19 +142,23 @@ test("6. summary normalized to null (whitespace)", async () => {
   assert.ok(q.json.items.some((i: any) => i.id === r.json.id));
 });
 
-test("7. is_read toggles read_at; PATCH summary needs token", async () => {
+test("7. read == archive: is_read toggles read_at + archived_at; PATCH summary needs token", async () => {
   const r = await AUTH("POST", "/api/items", { url: "https://read.test" });
   const on = await AUTH("PATCH", `/api/items/${r.json.id}`, { is_read: true });
   assert.equal(on.json.is_read, true);
   assert.equal(typeof on.json.read_at, "number");
+  assert.equal(typeof on.json.archived_at, "number");
+  assert.equal(on.json.archived_at, on.json.read_at);
   const off = await AUTH("PATCH", `/api/items/${r.json.id}`, { is_read: false });
+  assert.equal(off.json.is_read, false);
   assert.equal(off.json.read_at, null);
+  assert.equal(off.json.archived_at, null);
 
   const noTok = await req("PATCH", `/api/items/${r.json.id}`, { summary: "x" });
   assert.equal(noTok.status, 401);
 });
 
-test("8. tags replaced wholesale; tag counts active only; soft delete", async () => {
+test("8. tags replaced wholesale; tag counts active only; read/archive hides from counts", async () => {
   const r = await AUTH("POST", "/api/items", { url: "https://tagc.test", tags: ["one", "two"] });
   const replaced = await AUTH("PATCH", `/api/items/${r.json.id}`, { tags: ["three"] });
   assert.deepEqual(replaced.json.tags, ["three"]);
@@ -163,8 +167,8 @@ test("8. tags replaced wholesale; tag counts active only; soft delete", async ()
   const three = tags.json.find((t: any) => t.name === "three");
   assert.equal(three.count, 1);
 
-  // soft delete removes from default list, count drops
-  await AUTH("DELETE", `/api/items/${r.json.id}`);
+  // mark read (= archive) removes from default list, count drops
+  await AUTH("PATCH", `/api/items/${r.json.id}`, { is_read: true });
   const def = await req("GET", "/api/items?domain=tagc.test");
   assert.ok(!def.json.items.some((i: any) => i.id === r.json.id));
   const arch = await req("GET", "/api/items?domain=tagc.test&archived=true");
@@ -176,6 +180,11 @@ test("8. tags replaced wholesale; tag counts active only; soft delete", async ()
   const tagsAll = await req("GET", "/api/tags?archived=all");
   const three3 = tagsAll.json.find((t: any) => t.name === "three");
   assert.equal(three3.count, 1);
+
+  await AUTH("PATCH", `/api/items/${r.json.id}`, { is_read: false });
+  const tags3 = await req("GET", "/api/tags");
+  const three4 = tags3.json.find((t: any) => t.name === "three");
+  assert.equal(three4.count, 1);
 });
 
 test("9. archive/restore via PATCH", async () => {
@@ -493,7 +502,7 @@ test("23. has_content filter + hard delete cascades snapshot row", async () => {
   assert.ok(noIds.has(withoutC.json.id));
   assert.ok(!noIds.has(withC.json.id));
 
-  const del = await AUTH("DELETE", `/api/items/${withC.json.id}?hard=true`);
+  const del = await AUTH("DELETE", `/api/items/${withC.json.id}`);
   assert.equal(del.status, 200);
   assert.equal((await req("GET", `/api/items/${withC.json.id}/content`)).status, 404);
   const db = getDb();

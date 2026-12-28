@@ -394,27 +394,29 @@ export function updateItem(db: DB, id: number, input: UpdateItemInput): ItemResp
     sets.push("priority = ?");
     params.push(input.priority);
   }
-  if ("is_read" in input && input.is_read !== undefined) {
-    const next = coerceBoolInput(input.is_read, "is_read");
-    sets.push("is_read = ?");
-    params.push(next ? 1 : 0);
-    // read_at linkage
-    const wasRead = existing.is_read === 1;
-    if (next && !wasRead) {
-      sets.push("read_at = ?");
-      params.push(Date.now());
-    } else if (!next && wasRead) {
-      sets.push("read_at = NULL");
+  // read == archive: is_read and archived are aliases of one state. Setting
+  // either true marks the item read + archived; false restores it to unread +
+  // active. Both fields may be supplied only if they agree.
+  const hasRead = "is_read" in input && input.is_read !== undefined;
+  const hasArchived = "archived" in input && input.archived !== undefined;
+  if (hasRead || hasArchived) {
+    const readVal = hasRead ? coerceBoolInput(input.is_read, "is_read") : undefined;
+    const archVal = hasArchived ? coerceBoolInput(input.archived, "archived") : undefined;
+    if (readVal !== undefined && archVal !== undefined && readVal !== archVal) {
+      throw badRequest("is_read and archived are aliases and must have the same value");
     }
-  }
-  if ("archived" in input && input.archived !== undefined) {
-    const next = coerceBoolInput(input.archived, "archived");
-    const isArchived = existing.archived_at !== null;
-    if (next && !isArchived) {
-      sets.push("archived_at = ?");
-      params.push(Date.now());
-    } else if (!next && isArchived) {
-      sets.push("archived_at = NULL");
+    const next = readVal ?? archVal!;
+    if (next) {
+      const now = Date.now();
+      sets.push(
+        "is_read = ?",
+        "read_at = COALESCE(read_at, ?)",
+        "archived_at = COALESCE(archived_at, read_at, ?)",
+      );
+      params.push(1, now, now);
+    } else {
+      sets.push("is_read = ?", "read_at = NULL", "archived_at = NULL");
+      params.push(0);
     }
   }
 
@@ -522,12 +524,7 @@ export function clearItemContent(db: DB, id: number): ItemResponse | null {
 
 // ---- delete ----
 
-/** Soft delete: archive. Returns updated item, or null if not found. */
-export function softDeleteItem(db: DB, id: number): ItemResponse | null {
-  return updateItem(db, id, { archived: true });
-}
-
-/** Hard delete from the database (cascades item_tags). Returns true if a row was removed. */
+/** Hard delete from the database (cascades item_tags and item_contents). Returns true if a row was removed. */
 export function hardDeleteItem(db: DB, id: number): boolean {
   const res = db.prepare("DELETE FROM items WHERE id = ?").run(id);
   return res.changes > 0;

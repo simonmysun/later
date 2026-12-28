@@ -34,8 +34,7 @@
   legend { font-weight:600; padding:0 6px; }
   .item { background:var(--card); border:1px solid var(--border); border-radius:8px;
     padding:12px; margin-bottom:10px; }
-  .item.read { opacity:.6; }
-  .item.archived { border-style:dashed; }
+  .item.read { opacity:.6; border-style:dashed; }
   .item h3 { margin:0 0 4px; font-size:15px; }
   .item h3 a { color:var(--fg); text-decoration:none; }
   .item h3 a:hover { text-decoration:underline; }
@@ -133,11 +132,8 @@
       <label>tag mode
         <select id="f-tagmode"><option value="or">or</option><option value="and">and</option></select>
       </label>
-      <label>read
-        <select id="f-read"><option value="">any</option><option value="false">unread</option><option value="true">read</option></select>
-      </label>
-      <label>archived
-        <select id="f-archived"><option value="false">active</option><option value="true">archived</option><option value="all">all</option></select>
+      <label>state
+        <select id="f-archived"><option value="false">active (unread)</option><option value="true">read (archived)</option><option value="all">all</option></select>
       </label>
       <label>summary
         <select id="f-summary"><option value="">any</option><option value="true">has</option><option value="false">missing</option></select>
@@ -368,7 +364,6 @@ function buildQuery() {
   const domain = $("f-domain").value.trim(); if (domain) p.set("domain", domain);
   const q = $("f-q").value.trim(); if (q) p.set("q", q);
   p.set("tag_mode", $("f-tagmode").value);
-  const read = $("f-read").value; if (read) p.set("read", read);
   p.set("archived", $("f-archived").value);
   const summary = $("f-summary").value; if (summary) p.set("has_summary", summary);
   const content = $("f-content").value; if (content) p.set("has_content", content);
@@ -443,7 +438,7 @@ function renderPager(data) {
 
 function renderItem(it) {
   const el = document.createElement("div");
-  el.className = "item" + (it.is_read ? " read" : "") + (it.archived_at ? " archived" : "");
+  el.className = "item" + (it.is_read ? " read" : "");
   const title = it.title || it.url;
   const tagsHtml = it.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join(" ");
   const star = it.priority > 0 ? `<span class="star" title="priority ${it.priority}">★${it.priority > 1 ? it.priority : ""}</span>` : "";
@@ -453,7 +448,6 @@ function renderItem(it) {
       <span>${esc(it.domain) || "(no domain)"}</span>
       <span>${fmt(it.added_at)}</span>
       ${it.is_read ? `<span>read ${fmt(it.read_at)}</span>` : "<span>unread</span>"}
-      ${it.archived_at ? `<span>archived</span>` : ""}
       ${it.content_format ? `<span class="tag snap-badge" title="saved ${esc(fmt(it.content_saved_at))}">snapshot: ${esc(it.content_format)} · ${it.content_chars} chars</span>` : ""}
     </div>
     <div class="taglist" style="margin-top:6px;">${tagsHtml}</div>
@@ -476,9 +470,6 @@ function renderItem(it) {
     mkBtn(it.is_read ? "mark unread" : "mark read", "", async () => {
       await mutate(it.id, { is_read: !it.is_read });
     }),
-    mkBtn(it.archived_at ? "restore" : "archive", "", async () => {
-      await mutate(it.id, { archived: !it.archived_at });
-    }),
     ...(it.content_format ? [
       mkBtn("view snapshot", "", () => openSnapshot(it)),
       mkBtn("delete snapshot", "danger", async () => {
@@ -489,13 +480,8 @@ function renderItem(it) {
     ] : []),
     mkBtn("edit", "", () => editItem(it)),
     mkBtn("delete", "danger", async () => {
-      if (!confirm("Archive (soft delete) this item?")) return;
-      try { await api("DELETE", `/api/items/${it.id}`); toast("Archived"); load(); }
-      catch (e) { toast(e.message); }
-    }),
-    mkBtn("hard delete", "danger", async () => {
       if (!confirm("Permanently delete? This cannot be undone.")) return;
-      try { await api("DELETE", `/api/items/${it.id}?hard=true`); toast("Deleted"); load(); }
+      try { await api("DELETE", `/api/items/${it.id}`); toast("Deleted"); load(); }
       catch (e) { toast(e.message); }
     }),
   );
@@ -631,7 +617,7 @@ $("export-failed-btn").onclick = async () => {
 $("apply-btn").onclick = () => { state.offset = 0; load(); };
 $("reset-btn").onclick = () => {
   ["f-domain","f-q","f-from","f-to"].forEach((id) => $(id).value = "");
-  $("f-tagmode").value = "or"; $("f-read").value = ""; $("f-archived").value = "false";
+  $("f-tagmode").value = "or"; $("f-archived").value = "false";
   $("f-summary").value = ""; $("f-content").value = ""; $("f-sort").value = "added_desc"; $("f-limit").value = "50";
   $("f-untagged").checked = false; state.selectedTags.clear(); state.offset = 0; load();
 };

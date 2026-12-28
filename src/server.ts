@@ -17,7 +17,6 @@ import {
   hardDeleteItem,
   listItems,
   setItemContent,
-  softDeleteItem,
   updateItem,
   type ListQuery,
 } from "./items.ts";
@@ -211,15 +210,10 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       }
       if (method === "DELETE") {
         requireToken(req);
-        const hard = url.searchParams.get("hard") === "true";
-        if (hard) {
-          const ok = hardDeleteItem(db, id);
-          if (!ok) throw notFound("item not found");
-          return sendJson(res, 200, { ok: true, hard: true });
-        }
-        const item = softDeleteItem(db, id);
-        if (!item) throw notFound("item not found");
-        return sendJson(res, 200, item);
+        // Delete is always permanent now; ?hard=true is accepted for compat.
+        const ok = hardDeleteItem(db, id);
+        if (!ok) throw notFound("item not found");
+        return sendJson(res, 200, { ok: true, hard: true });
       }
       throw new HttpError(405, "method not allowed");
     }

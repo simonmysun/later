@@ -70,6 +70,16 @@ function migrate(d: DB): void {
     CREATE INDEX IF NOT EXISTS idx_items_archived_at ON items(archived_at);
     CREATE INDEX IF NOT EXISTS idx_item_tags_tag_id  ON item_tags(tag_id);
   `);
+
+  // read == archive: normalize any legacy rows where the two states diverged.
+  d.exec(`
+    UPDATE items SET archived_at = read_at
+      WHERE archived_at IS NULL AND read_at IS NOT NULL;
+    UPDATE items SET read_at = archived_at
+      WHERE read_at IS NULL AND archived_at IS NOT NULL;
+    UPDATE items SET is_read = 1
+      WHERE archived_at IS NOT NULL OR read_at IS NOT NULL;
+  `);
 }
 
 export function closeDb(): void {
