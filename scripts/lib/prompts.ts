@@ -31,19 +31,25 @@ export const DEFAULT_PROMPTS: Prompts = {
   content:
     "You are a concise summarizer. Given the extracted text of a web page, " +
     "write a neutral 2-4 sentence summary of its main content, optionally with a " +
-    "few short bullet points. Use only basic Markdown. Output only the summary.",
+    "few short bullet points. Use only basic Markdown. Write the summary in " +
+    "Simplified Chinese (简体中文) regardless of the source language; keep " +
+    "proper nouns and technical terms as appropriate. Output only the summary.",
   discussion:
     "You have already summarized the linked article; now summarize what the " +
     "Hacker News discussion adds beyond it: main supportive/critical points, " +
     "corrections, useful extra facts or links, recurring themes, and overall " +
-    "sentiment. Be concise and use only basic Markdown. Output only the summary.\n\n" +
+    "sentiment. Be concise and use only basic Markdown. Write the summary in " +
+    "Simplified Chinese (简体中文) regardless of the source language; keep " +
+    "proper nouns and technical terms as appropriate. Output only the summary.\n\n" +
     "Article summary (reference):\n\n```\n{content}\n```\n\n" +
     "Discussion thread:\n\n```\n{discussion}\n```",
   comment:
     "You are given a single Hacker News comment page: the top comment and its " +
     "replies. Summarize the top comment's point and the gist of notable replies; " +
     "mention the author and the story it is under if available. Be concise and " +
-    "use only basic Markdown. Output only the summary.",
+    "use only basic Markdown. Write the summary in Simplified Chinese (简体中文) " +
+    "regardless of the source language; keep proper nouns and technical terms as " +
+    "appropriate. Output only the summary.",
 };
 
 const FILES: Record<PromptKey, string> = {

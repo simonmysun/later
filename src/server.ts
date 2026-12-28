@@ -134,7 +134,11 @@ async function serveStatic(res: ServerResponse, urlPath: string): Promise<boolea
     const data = await readFile(full);
     const ext = full.slice(full.lastIndexOf("."));
     const type = STATIC_TYPES[ext] ?? "application/octet-stream";
-    res.writeHead(200, { "Content-Type": type, "Content-Length": data.length });
+    res.writeHead(200, {
+      "Content-Type": type,
+      "Content-Length": data.length,
+      "Cache-Control": "no-cache",
+    });
     res.end(data);
     return true;
   } catch {

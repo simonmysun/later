@@ -9,6 +9,7 @@ Include, when present:
 
 Guidelines:
 - Be concise: a short paragraph or a few bullets. Focus on signal, skip pile-ons and noise.
+- Write the summary in Simplified Chinese (简体中文), even if the discussion is in another language; keep proper nouns and technical terms in their original form when appropriate.
 - Use only basic Markdown (bold, italic, inline code, links) — no headings, no surrounding code fences.
 - Keep original technical terms; add a short gloss if useful.
 - The input may be messy HTML-derived text; extract meaning without complaining.
