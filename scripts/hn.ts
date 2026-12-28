@@ -18,7 +18,7 @@
  * ./data/hn-state.json). RSS is stateless; HN backfill is not.
  *
  * Usage:
- *   node hn.ts [--forward-only | --backfill-only] [--dry-run]
+ *   node hn.ts [--forward-only | --stories-only | --comments-only | --backfill-only] [--dry-run]
  *
  * Env:
  *   LATER_BASE_URL          default http://127.0.0.1:8787
@@ -54,6 +54,8 @@ interface HnState {
 
 interface Args {
   forwardOnly: boolean;
+  storiesOnly: boolean;
+  commentsOnly: boolean;
   backfillOnly: boolean;
   dryRun: boolean;
 }
@@ -63,9 +65,17 @@ function canonicalUrl(id: number): string {
 }
 
 function parseArgs(argv: string[]): Args {
-  const args: Args = { forwardOnly: false, backfillOnly: false, dryRun: false };
+  const args: Args = {
+    forwardOnly: false,
+    storiesOnly: false,
+    commentsOnly: false,
+    backfillOnly: false,
+    dryRun: false,
+  };
   for (const a of argv) {
     if (a === "--forward-only") args.forwardOnly = true;
+    else if (a === "--stories-only") args.storiesOnly = true;
+    else if (a === "--comments-only") args.commentsOnly = true;
     else if (a === "--backfill-only") args.backfillOnly = true;
     else if (a === "--dry-run") args.dryRun = true;
     else {
@@ -73,8 +83,9 @@ function parseArgs(argv: string[]): Args {
       process.exit(1);
     }
   }
-  if (args.forwardOnly && args.backfillOnly) {
-    console.error("--forward-only and --backfill-only are mutually exclusive");
+  const modes = [args.forwardOnly, args.storiesOnly, args.commentsOnly, args.backfillOnly].filter(Boolean);
+  if (modes.length > 1) {
+    console.error("--forward-only, --stories-only, --comments-only and --backfill-only are mutually exclusive");
     process.exit(1);
   }
   return args;
@@ -339,11 +350,14 @@ async function main(): Promise<void> {
   const client = new LaterClient();
   const counts: Counts = { added: 0, skipped: 0, failed: 0 };
 
-  const doForward = !args.backfillOnly;
-  const doBackfill = !args.forwardOnly;
+  const doForwardStories = !args.backfillOnly && !args.commentsOnly;
+  const doForwardComments = !args.backfillOnly && !args.storiesOnly;
+  const doBackfill = !args.forwardOnly && !args.storiesOnly && !args.commentsOnly;
 
-  if (doForward) {
+  if (doForwardStories) {
     await forwardStories(client, args.dryRun, counts);
+  }
+  if (doForwardComments) {
     await forwardComments(client, args.dryRun, counts);
   }
 

@@ -567,6 +567,8 @@ the tags differ: `["hn","hn-story"]` vs `["hn","hn-comment"]`).
 ```sh
 node scripts/hn.ts --forward-only --dry-run
 node scripts/hn.ts --forward-only          # current top stories + best comments
+node scripts/hn.ts --stories-only          # current top stories only (no comments/backfill)
+node scripts/hn.ts --comments-only         # current best comments only (no stories/backfill)
 node scripts/hn.ts --backfill-only         # walk cursor back k days
 node scripts/hn.ts                          # forward + backfill
 ```
