@@ -480,7 +480,8 @@ function renderItem(it) {
     ] : []),
     mkBtn("edit", "", () => editItem(it)),
     mkBtn("delete", "danger", async () => {
-      if (!confirm("Permanently delete? This cannot be undone.")) return;
+      const label = ((it.title ? `${it.title}\n${it.url}` : it.url) || "").slice(0, 400);
+      if (!confirm(`Permanently delete this item?\n\n${label}\n\nThis cannot be undone.`)) return;
       try { await api("DELETE", `/api/items/${it.id}`); toast("Deleted"); load(); }
       catch (e) { toast(e.message); }
     }),
