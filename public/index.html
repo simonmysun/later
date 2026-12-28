@@ -45,7 +45,9 @@
   .tag.on { background:var(--accent); color:#fff; border-color:var(--accent); }
   .summary { margin-top:6px; font-size:13px; color:var(--muted); border-left:2px solid var(--border); padding-left:8px; }
   .summary.md { color:var(--fg); line-height:1.5; position:relative; }
-  .summary.md .summary-label { color:var(--muted); font-size:12px; margin-bottom:2px; }
+  .summary.md .summary-label { color:var(--muted); font-size:12px; margin-bottom:2px;
+    display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .summary.md .summary-toggle { font-size:12px; padding:0 2px; }
   .summary.md .summary-content { overflow:hidden; max-height:calc(1.5em * 4); }
   .summary.md.expanded .summary-content { max-height:none; }
   .summary.md:not(.expanded)::after { content:""; position:absolute; left:8px; right:0; bottom:0;
@@ -205,18 +207,54 @@ $("token").addEventListener("change", () => {
 
 // ---- summary expand/collapse ----
 function updateSummaryToggleButton() {
-  $("toggle-summaries-btn").textContent = state.expandSummaries
+  const summaries = [...document.querySelectorAll(".summary.md")];
+  if (summaries.length === 0) {
+    $("toggle-summaries-btn").textContent = state.expandSummaries
+      ? "Collapse all summaries"
+      : "Expand all summaries";
+    return;
+  }
+  const allExpanded = summaries.every((el) => el.classList.contains("expanded"));
+  $("toggle-summaries-btn").textContent = allExpanded
     ? "Collapse all summaries"
     : "Expand all summaries";
 }
 $("toggle-summaries-btn").onclick = () => {
-  state.expandSummaries = !state.expandSummaries;
-  localStorage.setItem("later_expand_summaries", state.expandSummaries ? "1" : "0");
-  updateSummaryToggleButton();
-  for (const el of document.querySelectorAll(".summary.md")) {
-    el.classList.toggle("expanded", state.expandSummaries);
+  const summaries = [...document.querySelectorAll(".summary.md")];
+  const expand = summaries.some((el) => !el.classList.contains("expanded"));
+  state.expandSummaries = expand;
+  localStorage.setItem("later_expand_summaries", expand ? "1" : "0");
+  for (const el of summaries) {
+    el.classList.toggle("expanded", expand);
+    const btn = el.querySelector(".summary-toggle");
+    if (btn) btn.textContent = expand ? "collapse" : "expand";
   }
+  updateSummaryToggleButton();
 };
+
+function initSummaryToggles(root) {
+  for (const summaryEl of root.querySelectorAll(".summary.md")) {
+    const content = summaryEl.querySelector(".summary-content");
+    const toggle = summaryEl.querySelector(".summary-toggle");
+    if (!content || !toggle) continue;
+    const updateLabel = () => {
+      toggle.textContent = summaryEl.classList.contains("expanded") ? "collapse" : "expand";
+    };
+    updateLabel();
+    toggle.onclick = () => {
+      summaryEl.classList.toggle("expanded");
+      updateLabel();
+      updateSummaryToggleButton();
+    };
+    // Hide the per-item toggle when the summary fits within the 4-line clamp.
+    const wasExpanded = summaryEl.classList.contains("expanded");
+    summaryEl.classList.remove("expanded");
+    const overflows = content.scrollHeight > content.clientHeight + 1;
+    if (wasExpanded) summaryEl.classList.add("expanded");
+    toggle.hidden = !overflows;
+  }
+  updateSummaryToggleButton();
+}
 updateSummaryToggleButton();
 
 function toast(msg) {
@@ -374,6 +412,7 @@ async function load() {
   const list = $("list");
   list.innerHTML = "";
   for (const it of data.items) list.appendChild(renderItem(it));
+  initSummaryToggles(list);
 
   if (sort === "random") {
     $("count").textContent = `${data.items.length} random`;
@@ -420,7 +459,7 @@ function renderItem(it) {
     <div class="taglist" style="margin-top:6px;">${tagsHtml}</div>
     ${it.note ? `<div class="summary">${esc(it.note)}</div>` : ""}
     ${it.summary ? `<div class="summary md${state.expandSummaries ? " expanded" : ""}">
-      <div class="summary-label"><b>summary:</b></div>
+      <div class="summary-label"><b>summary:</b><button class="link summary-toggle" type="button">${state.expandSummaries ? "collapse" : "expand"}</button></div>
       <div class="summary-content">${renderMarkdown(it.summary)}</div>
     </div>` : ""}
     <div class="actions"></div>
