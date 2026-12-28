@@ -24,7 +24,8 @@
  *   LATER_BASE_URL          default http://127.0.0.1:8787
  *   LATER_TOKEN             required unless --dry-run
  *   HN_BACKFILL_DAYS        k, default 3
- *   HN_STORY_MIN_POINTS     threshold, default 100
+ *   HN_STORY_MIN_POINTS     story score/points threshold, default 100
+ *   HN_STORY_FORWARD_MAX    forward top stories to inspect, default 50
  *   HN_COMMENTS_FORWARD_MAX M forward comments, default 30
  *   HN_STATE_PATH           default ./data/hn-state.json
  */
@@ -41,6 +42,7 @@ const UA = { "User-Agent": "later-hn/0.1" };
 
 const HN_BACKFILL_DAYS = Number(process.env.HN_BACKFILL_DAYS ?? "3");
 const HN_STORY_MIN_POINTS = Number(process.env.HN_STORY_MIN_POINTS ?? "100");
+const HN_STORY_FORWARD_MAX = Number(process.env.HN_STORY_FORWARD_MAX ?? "50");
 const HN_COMMENTS_FORWARD_MAX = Number(process.env.HN_COMMENTS_FORWARD_MAX ?? "30");
 const HN_STATE_PATH = resolve(process.env.HN_STATE_PATH ?? "./data/hn-state.json");
 
@@ -121,6 +123,7 @@ interface FirebaseStory {
   id: number;
   title?: string;
   type?: string;
+  score?: number;
 }
 
 /** Parse comment item ids from a news.ycombinator.com/bestcomments HTML page. */
@@ -138,8 +141,15 @@ function parseCommentIds(html: string): number[] {
 // ---- forward ----
 
 async function forwardStories(client: LaterClient, dryRun: boolean, counts: Counts): Promise<void> {
-  const ids = await getJson<number[]>(`${FIREBASE}/topstories.json`);
-  console.log(`Forward stories: ${ids.length} top ids`);
+  const allIds = await getJson<number[]>(`${FIREBASE}/topstories.json`);
+  const limit =
+    Number.isFinite(HN_STORY_FORWARD_MAX) && HN_STORY_FORWARD_MAX > 0
+      ? Math.floor(HN_STORY_FORWARD_MAX)
+      : 50;
+  const ids = allIds.slice(0, limit);
+  console.log(
+    `Forward stories: ${ids.length}/${allIds.length} top ids (limit=${limit}, minPoints=${HN_STORY_MIN_POINTS})`,
+  );
   await paced(ids, 60, async (id) => {
     let story: FirebaseStory;
     try {
@@ -150,6 +160,8 @@ async function forwardStories(client: LaterClient, dryRun: boolean, counts: Coun
       return;
     }
     if (!story || story.type !== "story") return;
+    const score = typeof story.score === "number" ? story.score : 0;
+    if (score < HN_STORY_MIN_POINTS) return;
     await addItem(client, id, story.title, ["hn", "hn-story"], dryRun, counts);
   });
 }
