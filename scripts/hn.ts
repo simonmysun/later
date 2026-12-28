@@ -31,6 +31,7 @@
  *   HN_COMMENTS_FORWARD_MAX M forward comments, default 30
  *   HN_COMMENTS_BACKFILL_FILE  default ./data/bestcomments-backfill.txt
  *   HN_COMMENTS_BACKFILL_MAX   N comments imported from the file per run, default 50
+ *   HN_COMMENTS_BACKFILL_INTERVAL seconds between file backfill runs, default 86400
  *   HN_STATE_PATH           default ./data/hn-state.json
  */
 
@@ -51,6 +52,9 @@ const HN_COMMENTS_BACKFILL_FILE = resolve(
   process.env.HN_COMMENTS_BACKFILL_FILE ?? "./data/bestcomments-backfill.txt",
 );
 const HN_COMMENTS_BACKFILL_MAX = Number(process.env.HN_COMMENTS_BACKFILL_MAX ?? "50");
+const HN_COMMENTS_BACKFILL_INTERVAL = Number(
+  process.env.HN_COMMENTS_BACKFILL_INTERVAL ?? "86400",
+);
 const HN_STATE_PATH = resolve(process.env.HN_STATE_PATH ?? "./data/hn-state.json");
 
 const DAY_MS = 86_400_000;
@@ -61,6 +65,8 @@ interface HnState {
   lastRunAt?: number;
   /** Next line offset in HN_COMMENTS_BACKFILL_FILE. */
   commentsBackfillOffset?: number;
+  /** Epoch ms when the file backfill last ran (throttled to once per interval). */
+  commentsBackfillLastAt?: number;
 }
 
 interface Args {
@@ -117,6 +123,10 @@ async function loadState(): Promise<HnState> {
         commentsBackfillOffset:
           typeof parsed.commentsBackfillOffset === "number"
             ? parsed.commentsBackfillOffset
+            : undefined,
+        commentsBackfillLastAt:
+          typeof parsed.commentsBackfillLastAt === "number"
+            ? parsed.commentsBackfillLastAt
             : undefined,
       };
     }
@@ -265,6 +275,21 @@ async function backfillCommentsFromFile(
   dryRun: boolean,
   counts: Counts,
 ): Promise<void> {
+  const intervalSec =
+    Number.isFinite(HN_COMMENTS_BACKFILL_INTERVAL) && HN_COMMENTS_BACKFILL_INTERVAL > 0
+      ? HN_COMMENTS_BACKFILL_INTERVAL
+      : 86400;
+  const now = Date.now();
+  const lastAt =
+    typeof state.commentsBackfillLastAt === "number"
+      ? state.commentsBackfillLastAt
+      : state.lastRunAt;
+  if (typeof lastAt === "number" && now - lastAt < intervalSec * 1000) {
+    if (state.commentsBackfillLastAt === undefined) state.commentsBackfillLastAt = lastAt;
+    const remainingH = ((intervalSec * 1000 - (now - lastAt)) / 3_600_000).toFixed(1);
+    console.log(`Comments backfill file: not due yet (${remainingH}h remaining)`);
+    return;
+  }
   let raw: string;
   try {
     raw = await readFile(HN_COMMENTS_BACKFILL_FILE, "utf8");
@@ -299,6 +324,7 @@ async function backfillCommentsFromFile(
     await addItem(client, ids[i]!, undefined, ["hn", "hn-comment"], dryRun, counts);
   }
   state.commentsBackfillOffset = end;
+  state.commentsBackfillLastAt = Date.now();
 }
 
 function yyyymmdd(ms: number): string {

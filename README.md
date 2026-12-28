@@ -581,8 +581,9 @@ node scripts/hn.ts                          # forward + backfill
   stories with `points >= HN_STORY_MIN_POINTS` (not top-N).
 - **Backfill comments**: drains a local comment-id list exported once from the
   public `@hntrending` Telegram channel (`t.me/s/hntrending`), importing at most
-  `HN_COMMENTS_BACKFILL_MAX` (default 50) items per run and tracking the file
-  offset in `hn-state.json`. Export the list with
+  `HN_COMMENTS_BACKFILL_MAX` (default 50) items per backfill run, no more often
+  than `HN_COMMENTS_BACKFILL_INTERVAL` (default 86400s = daily), and tracking
+  the file offset in `hn-state.json`. Export the list with
   `node scripts/export-telegram-comments.ts --channel hntrending --out data/bestcomments-backfill.txt`
   (one HN comment id per line, newest first; `--before`/`--append` support
   resuming). Unlike the old Wayback source this does not depend on archive
@@ -600,7 +601,8 @@ Env:
 | `HN_STORY_MIN_POINTS`     | `100`                    | story threshold (forward score / backfill points) |
 | `HN_COMMENTS_FORWARD_MAX` | `30`                     | max forward best-comments per run |
 | `HN_COMMENTS_BACKFILL_FILE` | `./data/bestcomments-backfill.txt` | exported comment-id file for backfill |
-| `HN_COMMENTS_BACKFILL_MAX` | `50`                    | comment ids imported from the file per run |
+| `HN_COMMENTS_BACKFILL_MAX` | `50`                    | comment ids imported from the file per backfill run |
+| `HN_COMMENTS_BACKFILL_INTERVAL` | `86400`             | seconds between file backfill runs (daily) |
 | `HN_STATE_PATH`           | `./data/hn-state.json`   | cursor + offset + last-run state file |
 
 ### Cron examples
