@@ -1,3 +1,7 @@
+# Historical implementation plan: RSS / AI-summary / HN automation scripts
+
+> Archived for reference; current behavior is documented in [scripts.md](../scripts.md).
+
 # Later: RSS / AI-summary / Hacker News automation scripts
 
 Add three independent automation scripts plus small supporting changes. All
