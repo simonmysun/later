@@ -555,23 +555,34 @@ export interface AutoSnapshotOutcome {
   reason?: string;
 }
 
+export interface AutoSnapshotOptions extends FetchSnapshotOptions {
+  /** Manual trigger: replace an existing snapshot instead of skipping. */
+  overwrite?: boolean;
+}
+
 /**
  * Fetch and store a snapshot for one item if it does not already have one.
- * Never overwrites an existing snapshot (e.g. one uploaded by the extension
- * concurrently). Also fills an empty item title from the fetched page.
+ * By default never overwrites an existing snapshot (e.g. one uploaded by the
+ * extension concurrently); pass overwrite:true for an explicit manual trigger.
+ * Also fills an empty item title from the fetched page.
  */
 export async function autoSnapshotItem(
   db: DB,
   item: Pick<ItemResponse, "id" | "url" | "title">,
-  opts: FetchSnapshotOptions = {},
+  opts: AutoSnapshotOptions = {},
 ): Promise<AutoSnapshotOutcome> {
-  if (getItemContent(db, item.id)) return { saved: false, reason: "already has snapshot" };
+  const { overwrite = false, ...fetchOpts } = opts;
+  if (getItemContent(db, item.id) && !overwrite) {
+    return { saved: false, reason: "already has snapshot" };
+  }
   const result = await fetchAutoSnapshot(item.url, {
-    ...opts,
+    ...fetchOpts,
     fallbackTitle: item.title ?? undefined,
   });
   // Re-check: an extension PUT may have arrived while we were fetching.
-  if (getItemContent(db, item.id)) return { saved: false, reason: "already has snapshot" };
+  if (!overwrite && getItemContent(db, item.id)) {
+    return { saved: false, reason: "already has snapshot" };
+  }
   const updated = setItemContent(db, item.id, result.content, result.content_format);
   if (!updated) return { saved: false, reason: "item no longer exists" };
   if (!updated.title && result.title) {

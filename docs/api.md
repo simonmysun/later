@@ -16,6 +16,7 @@ Every endpoint that returns an item uses the same shape:
   "title": null,
   "note": null,
   "summary": null,
+  "summary_requested_at": null,
   "priority": 0,
   "is_read": false,
   "added_at": 1721790000000,
@@ -30,6 +31,9 @@ Every endpoint that returns an item uses the same shape:
 
 - Time fields are **epoch milliseconds** integers (or `null`). Same unit as the
   `from`/`to` query params. Format client-side with `new Date(ms)`.
+- `summary_requested_at` is non-null while a manual summary request from the UI
+  is queued (worker clears it after writing the summary/placeholder); `null`
+  otherwise.
 - `is_read` and `archived` are **one state** (`read == archive`): setting
   either true sets `is_read = true`, `read_at`, and `archived_at` to the same
   timestamp; setting it false clears all three. Default list queries hide
@@ -81,6 +85,7 @@ Query params:
 | `read`        | `true` \| `false`                                  | alias of `archived` (read == archived) |
 | `archived`    | `false` (default) \| `true` \| `all`               | default hides read/archived items |
 | `has_summary` | `true` \| `false`                                  | `false` = summary NULL or empty |
+| `summary_requested` | `true` \| `false`                            | whether a manual summary request is queued |
 | `has_content` | `true` \| `false`                                  | whether an original-content snapshot exists |
 | `q`           | keyword                                           | LIKE substring across url/title/note/summary |
 | `sort`        | `added_desc` (default) \| `added_asc` \| `random`  | non-random sorts have `id` tiebreak |
@@ -103,8 +108,25 @@ PATCH; use the `/api/items/:id/content` endpoints below.
 - `is_read` and `archived` are aliases of the same state: `true` marks the item
   read + archived (sets `read_at` / `archived_at`), `false` marks it unread +
   active (clears both timestamps). Supplying both with different values is `400`.
-- `tags` replaces the item's whole tag set.
 - `summary` empty/whitespace is normalized to `null`.
+- `summary_requested: true` queues a manual summary request
+  (`summary_requested_at`); `false` clears it.
+- `tags` replaces the item's whole tag set.
+
+## `POST /api/items/:id/summarize` — queue manual AI summary
+
+Requires Bearer token. Sets `summary_requested_at` so the `summarize` worker
+processes this item first on its next poll, regardless of existing summary or
+archive state. Returns the updated item. The worker clears the flag after
+writing the new summary (or failure placeholder).
+
+## `POST /api/items/:id/snapshot` — manual original-content snapshot
+
+Requires Bearer token. Synchronously fetches the item URL with the built-in
+backend auto-snapshot fetcher (ignoring `SNAPSHOT_DOMAINS_FILE` rules) and
+stores/replaces the snapshot using `SNAPSHOT_FORMAT`; fills an empty title.
+Returns the updated item, or `502` with an error message if the fetch/extraction
+fails (deleted page, captcha/verification page, etc.).
 
 ## `DELETE /api/items/:id` — permanent delete
 

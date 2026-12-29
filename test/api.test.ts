@@ -511,3 +511,31 @@ test("23. has_content filter + hard delete cascades snapshot row", async () => {
     .get(withC.json.id) as unknown as { n: number };
   assert.equal(Number(row.n), 0);
 });
+
+
+test("24. manual summarize queue: token required, sets/clears summary_requested_at, list filter", async () => {
+  const r = await AUTH("POST", "/api/items", { url: "https://manual-summary.test/a" });
+  assert.equal(r.status, 201);
+  assert.equal(r.json.summary_requested_at, null);
+  const id = r.json.id;
+
+  const noTok = await req("POST", `/api/items/${id}/summarize`);
+  assert.equal(noTok.status, 401);
+
+  const queued = await AUTH("POST", `/api/items/${id}/summarize`);
+  assert.equal(queued.status, 200);
+  assert.equal(typeof queued.json.summary_requested_at, "number");
+  assert.equal(queued.json.summary, null);
+
+  const list = await req("GET", "/api/items?summary_requested=true&archived=all&domain=manual-summary.test");
+  assert.ok(list.json.items.some((i: any) => i.id === id));
+  const non = await req("GET", "/api/items?summary_requested=false&archived=all&domain=manual-summary.test");
+  assert.ok(!non.json.items.some((i: any) => i.id === id));
+
+  const cleared = await AUTH("PATCH", `/api/items/${id}`, { summary_requested: false });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.json.summary_requested_at, null);
+
+  const missing = await AUTH("POST", "/api/items/999999/summarize");
+  assert.equal(missing.status, 404);
+});

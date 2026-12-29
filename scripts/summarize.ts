@@ -1,7 +1,8 @@
 /**
  * AI summary worker for the `later` app.
  *
- * Selects items lacking a summary, fetches the page via a self-hosted crawl4ai
+ * Selects items lacking a summary (plus any manually requested items first),
+ * fetches the page via a self-hosted crawl4ai
  * REST API, summarizes with an OpenAI-compatible chat/completions endpoint, then
  * PATCHes `{ summary }` (and `title` only when the item title is empty). On any
  * fetch/LLM failure it writes a placeholder summary with a fixed prefix so the
@@ -284,9 +285,21 @@ async function resolveTargets(client: LaterClient, args: Args): Promise<Item[]> 
   }
 
   const items: Item[] = [];
-  for await (const it of client.listNeedingSummary()) {
+  const seen = new Set<number>();
+  // Manual requests (from the UI) take priority, regardless of archive state.
+  for await (const it of client.listRequestedSummaries()) {
+    if (seen.has(it.id)) continue;
+    seen.add(it.id);
     items.push(it);
     if (args.limit !== undefined && items.length >= args.limit) break;
+  }
+  if (args.limit === undefined || items.length < args.limit) {
+    for await (const it of client.listNeedingSummary()) {
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      items.push(it);
+      if (args.limit !== undefined && items.length >= args.limit) break;
+    }
   }
   return items;
 }
@@ -384,7 +397,7 @@ async function main(): Promise<void> {
     }
     try {
       const patch = await summarizeItem(item, prompts);
-      await client.patchItem(item.id, patch);
+      await client.patchItem(item.id, { ...patch, summary_requested: false });
       ok++;
       console.log(`ok #${item.id} ${item.url}`);
     } catch (e) {
@@ -392,7 +405,10 @@ async function main(): Promise<void> {
       const reason = (e as Error).message;
       console.error(`FAIL #${item.id} ${item.url} -> ${reason}`);
       try {
-        await client.patchItem(item.id, { summary: `${SUMMARY_FAIL_PREFIX} ${reason}` });
+        await client.patchItem(item.id, {
+          summary: `${SUMMARY_FAIL_PREFIX} ${reason}`,
+          summary_requested: false,
+        });
       } catch (e2) {
         console.error(`  (could not write placeholder for #${item.id}): ${(e2 as Error).message}`);
       }

@@ -98,6 +98,7 @@ function parseListQuery(sp: URLSearchParams): ListQuery {
   const to = parseOptionalNonNegInt(sp.get("to"), "to");
   const read = parseBool(sp.get("read"), "read");
   const has_summary = parseBool(sp.get("has_summary"), "has_summary");
+  const summary_requested = parseBool(sp.get("summary_requested"), "summary_requested");
   const has_content = parseBool(sp.get("has_content"), "has_content");
 
   const qRaw = sp.get("q");
@@ -117,6 +118,7 @@ function parseListQuery(sp: URLSearchParams): ListQuery {
     read,
     archived,
     has_summary,
+    summary_requested,
     has_content,
     q,
     sort,
@@ -216,6 +218,39 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
         return sendJson(res, 200, { ok: true, hard: true });
       }
       throw new HttpError(405, "method not allowed");
+    }
+
+    // POST /api/items/:id/summarize — queue a manual AI summary run
+    const summarizeMatch = /^\/api\/items\/(\d+)\/summarize$/.exec(path);
+    if (summarizeMatch) {
+      if (method !== "POST") throw new HttpError(405, "method not allowed");
+      requireToken(req);
+      const id = Number(summarizeMatch[1]);
+      const item = updateItem(db, id, { summary_requested: true });
+      if (!item) throw notFound("item not found");
+      return sendJson(res, 200, item);
+    }
+
+    // POST /api/items/:id/snapshot — manually fetch/store an original snapshot
+    const snapshotMatch = /^\/api\/items\/(\d+)\/snapshot$/.exec(path);
+    if (snapshotMatch) {
+      if (method !== "POST") throw new HttpError(405, "method not allowed");
+      requireToken(req);
+      const id = Number(snapshotMatch[1]);
+      const item = getItem(db, id);
+      if (!item) throw notFound("item not found");
+      let saved;
+      try {
+        saved = await autoSnapshotItem(db, item, {
+          format: snapshotFormatFromEnv(),
+          overwrite: true,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new HttpError(502, `snapshot fetch failed: ${message}`);
+      }
+      if (!saved.saved) throw new HttpError(500, `snapshot not saved: ${saved.reason ?? "unknown reason"}`);
+      return sendJson(res, 200, getItem(db, id));
     }
 
     // /api/items/:id/content — optional original-content snapshot

@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -191,6 +191,14 @@ before(async () => {
       res.end(ARTICLE_HTML);
       return;
     }
+    if (path === "/manual") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!DOCTYPE html><html><head><title>Manual Snapshot Title</title></head><body>
+        <article><h1>Manual Snapshot Title</h1>
+        <p>Manual snapshot article body with enough text to pass the minimum content check for extraction and storage in the snapshot table.</p>
+        </article></body></html>`);
+      return;
+    }
     res.writeHead(404, { "Content-Type": "text/plain" });
     res.end("not found");
   });
@@ -282,4 +290,41 @@ test("integration: POST with inline snapshot is not auto-fetched/overwritten", a
   assert.equal(got.json.content, "inline snapshot body");
   assert.equal(got.json.content_format, "text");
   assert.equal(mockHits.get(path) ?? 0, before);
+});
+
+
+test("integration: manual snapshot endpoint fetches on demand, needs token, overwrites", async () => {
+  const originalRules = readFileSync(rulesPath, "utf8");
+  writeFileSync(rulesPath, "");
+  try {
+    const created = await AUTH("POST", "/api/items", { url: `${mockBase}/manual` });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.content_format, null);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal((await req("GET", `/api/items/${created.json.id}/content`)).status, 404);
+
+    const noTok = await req("POST", `/api/items/${created.json.id}/snapshot`);
+    assert.equal(noTok.status, 401);
+
+    const snap = await AUTH("POST", `/api/items/${created.json.id}/snapshot`);
+    assert.equal(snap.status, 200);
+    assert.equal(snap.json.content_format, "markdown");
+    const content = await req("GET", `/api/items/${created.json.id}/content`);
+    assert.equal(content.status, 200);
+    assert.ok(content.json.content.includes("Manual snapshot article body"));
+
+    const withInline = await AUTH("POST", "/api/items", {
+      url: `${mockBase}/manual`,
+      content: "old inline snapshot",
+      content_format: "text",
+    });
+    const overwritten = await AUTH("POST", `/api/items/${withInline.json.id}/snapshot`);
+    assert.equal(overwritten.status, 200);
+    assert.equal(overwritten.json.content_format, "markdown");
+    const c2 = await req("GET", `/api/items/${withInline.json.id}/content`);
+    assert.ok(c2.json.content.includes("Manual snapshot article body"));
+    assert.notEqual(c2.json.content, "old inline snapshot");
+  } finally {
+    writeFileSync(rulesPath, originalRules);
+  }
 });

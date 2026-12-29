@@ -39,6 +39,7 @@ function migrate(d: DB): void {
       title       TEXT,
       note        TEXT,
       summary     TEXT,
+      summary_requested_at INTEGER,
       priority    INTEGER NOT NULL DEFAULT 0,
       is_read     INTEGER NOT NULL DEFAULT 0,
       added_at    INTEGER NOT NULL,
@@ -70,6 +71,15 @@ function migrate(d: DB): void {
     CREATE INDEX IF NOT EXISTS idx_items_archived_at ON items(archived_at);
     CREATE INDEX IF NOT EXISTS idx_item_tags_tag_id  ON item_tags(tag_id);
   `);
+
+  // Older DBs predate summary_requested_at (manual summarize queue).
+  const cols = d.prepare("PRAGMA table_info(items)").all() as unknown as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "summary_requested_at")) {
+    d.exec("ALTER TABLE items ADD COLUMN summary_requested_at INTEGER");
+  }
+  d.exec(
+    "CREATE INDEX IF NOT EXISTS idx_items_summary_requested_at ON items(summary_requested_at)",
+  );
 
   // read == archive: normalize any legacy rows where the two states diverged.
   d.exec(`

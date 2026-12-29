@@ -87,11 +87,13 @@ all supported.
 
 ## `summarize.ts` — AI summaries
 
-Selects items lacking a summary
+Selects manually requested items first (`summary_requested=true`, any archive
+state) and then items lacking a summary
 (`GET /api/items?has_summary=false&archived=false`), fetches each page via a
 **pluggable fetch backend**, summarizes with an **OpenAI-compatible**
-`/chat/completions` endpoint, then `PATCH`es `{ summary }` (and `title` only when
-the item title is empty). `note` is never touched.
+`/chat/completions` endpoint, then `PATCH`es `{ summary, summary_requested:
+false }` (and `title` only when the item title is empty). `note` is never
+touched.
 
 **Fetch backends** (choose with `SUMMARY_FETCH_BACKEND`, or auto-detected from
 whichever base URL is set, crawl4ai preferred):

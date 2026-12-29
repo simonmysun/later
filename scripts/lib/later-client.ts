@@ -19,6 +19,7 @@ export interface Item {
   title: string | null;
   note: string | null;
   summary: string | null;
+  summary_requested_at: number | null;
   priority: number;
   is_read: boolean;
   added_at: number;
@@ -46,6 +47,7 @@ export interface CreateInput {
 export interface PatchInput {
   title?: string;
   summary?: string | null;
+  summary_requested?: boolean;
   tags?: string[];
   priority?: number;
   is_read?: boolean;
@@ -153,6 +155,22 @@ export class LaterClient {
     if (input.priority !== undefined) body.priority = input.priority;
     const res = await this.request("POST", "/api/items", body, true);
     return this.json<Item>(res);
+  }
+
+  /** Iterate items with a pending manual summary request (any archive state). */
+  async *listRequestedSummaries(pageSize = 100): AsyncGenerator<Item> {
+    let offset = 0;
+    for (;;) {
+      const path =
+        `/api/items?summary_requested=true&archived=all&sort=added_asc` +
+        `&limit=${pageSize}&offset=${offset}`;
+      const res = await this.request("GET", path);
+      const data = await this.json<ListResult>(res);
+      for (const it of data.items) yield it;
+      const got = data.items.length;
+      offset += got;
+      if (got < pageSize || offset >= (data.total ?? offset)) break;
+    }
   }
 
   /** Iterate all items lacking a summary (active items only), paginating. */

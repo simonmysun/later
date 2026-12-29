@@ -448,6 +448,7 @@ function renderItem(it) {
       <span>${esc(it.domain) || "(no domain)"}</span>
       <span>${fmt(it.added_at)}</span>
       ${it.is_read ? `<span>read ${fmt(it.read_at)}</span>` : "<span>unread</span>"}
+      ${it.summary_requested_at ? `<span>summary queued</span>` : ""}
       ${it.content_format ? `<span class="tag snap-badge" title="saved ${esc(fmt(it.content_saved_at))}">snapshot: ${esc(it.content_format)} · ${it.content_chars} chars</span>` : ""}
     </div>
     <div class="taglist" style="margin-top:6px;">${tagsHtml}</div>
@@ -470,6 +471,8 @@ function renderItem(it) {
     mkBtn(it.is_read ? "mark unread" : "mark read", "", async () => {
       await mutate(it.id, { is_read: !it.is_read });
     }),
+    mkBtn("summarize", "", () => triggerSummary(it)),
+    mkBtn(it.content_format ? "refresh snapshot" : "fetch snapshot", "", () => triggerSnapshot(it)),
     ...(it.content_format ? [
       mkBtn("view snapshot", "", () => openSnapshot(it)),
       mkBtn("delete snapshot", "danger", async () => {
@@ -524,6 +527,34 @@ $("snap-download").onclick = () => {
   a.remove();
   URL.revokeObjectURL(a.href);
 };
+
+async function triggerSummary(it) {
+  try {
+    await api("POST", `/api/items/${it.id}/summarize`);
+    toast("Summary requested…");
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      let cur;
+      try { cur = await api("GET", `/api/items/${it.id}`); }
+      catch (_e) { break; }
+      if (!cur.summary_requested_at) { toast("Summary ready"); break; }
+    }
+    await load();
+  } catch (e) {
+    toast("Summary request failed: " + e.message);
+  }
+}
+
+async function triggerSnapshot(it) {
+  try {
+    toast("Fetching snapshot…");
+    await api("POST", `/api/items/${it.id}/snapshot`);
+    toast("Snapshot saved");
+    await load();
+  } catch (e) {
+    toast("Snapshot failed: " + e.message);
+  }
+}
 
 async function mutate(id, patch) {
   try { await api("PATCH", `/api/items/${id}`, patch); load(); }

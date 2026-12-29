@@ -88,7 +88,7 @@ services:
       SUMMARY_FAIL_PREFIX: ${SUMMARY_FAIL_PREFIX:-[auto-summary-failed]}
       # Prompt directory: content.md / discussion.md / comment.md (see mount below).
       SUMMARY_PROMPT_DIR: /app/prompts
-      SUMMARY_INTERVAL: ${SUMMARY_INTERVAL:-600}
+      SUMMARY_INTERVAL: ${SUMMARY_INTERVAL:-30}
       SUMMARY_LIMIT: ${SUMMARY_LIMIT:-25}
     volumes:
       - ./data:/app/data

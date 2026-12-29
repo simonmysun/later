@@ -24,6 +24,8 @@ export interface ItemResponse {
   title: string | null;
   note: string | null;
   summary: string | null;
+  /** Epoch ms when a manual summary was requested (pending worker pickup), or null. */
+  summary_requested_at: number | null;
   priority: number;
   is_read: boolean;
   added_at: number;
@@ -45,6 +47,7 @@ interface ItemRow {
   title: string | null;
   note: string | null;
   summary: string | null;
+  summary_requested_at: number | null;
   priority: number;
   is_read: number;
   added_at: number;
@@ -77,6 +80,7 @@ function rowToResponse(row: ItemRow, tags: string[]): ItemResponse {
     title: row.title ?? null,
     note: row.note ?? null,
     summary: row.summary ?? null,
+    summary_requested_at: row.summary_requested_at ?? null,
     priority: row.priority,
     is_read: toBool(row.is_read),
     added_at: row.added_at,
@@ -207,6 +211,7 @@ export interface ListQuery {
   read?: boolean;
   archived: "false" | "true" | "all";
   has_summary?: boolean;
+  summary_requested?: boolean;
   has_content?: boolean;
   q?: string;
   sort: "added_desc" | "added_asc" | "random";
@@ -261,6 +266,11 @@ function buildWhere(q: ListQuery): { clause: string; params: SQLInputValue[] } {
     conds.push("i.summary IS NOT NULL AND i.summary <> ''");
   } else if (q.has_summary === false) {
     conds.push("(i.summary IS NULL OR i.summary = '')");
+  }
+  if (q.summary_requested === true) {
+    conds.push("i.summary_requested_at IS NOT NULL");
+  } else if (q.summary_requested === false) {
+    conds.push("i.summary_requested_at IS NULL");
   }
   if (q.has_content === true) {
     conds.push("i.id IN (SELECT item_id FROM item_contents)");
@@ -354,6 +364,7 @@ export interface UpdateItemInput {
   title?: unknown;
   note?: unknown;
   summary?: unknown;
+  summary_requested?: unknown;
   priority?: unknown;
   is_read?: unknown;
   tags?: unknown;
@@ -386,6 +397,15 @@ export function updateItem(db: DB, id: number, input: UpdateItemInput): ItemResp
     }
     sets.push("summary = ?");
     params.push(summary);
+  }
+  if ("summary_requested" in input && input.summary_requested !== undefined) {
+    const next = coerceBoolInput(input.summary_requested, "summary_requested");
+    if (next) {
+      sets.push("summary_requested_at = COALESCE(summary_requested_at, ?)");
+      params.push(Date.now());
+    } else {
+      sets.push("summary_requested_at = NULL");
+    }
   }
   if ("priority" in input && input.priority !== undefined) {
     if (typeof input.priority !== "number" || !Number.isInteger(input.priority)) {
