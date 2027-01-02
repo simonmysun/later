@@ -89,23 +89,29 @@ all supported.
 
 Selects manually requested items first (`summary_requested=true`, any archive
 state) and then items lacking a summary
-(`GET /api/items?has_summary=false&archived=false`), fetches each page via a
-**pluggable fetch backend**, summarizes with an **OpenAI-compatible**
+(`GET /api/items?has_summary=false&archived=false`), fetches each page via the
+**unified direct-first fetch pipeline** (see below), summarizes with an **OpenAI-compatible**
 `/chat/completions` endpoint, then `PATCH`es `{ summary, summary_requested:
 false }` (and `title` only when the item title is empty). `note` is never
 touched.
 
-**Fetch backends** (choose with `SUMMARY_FETCH_BACKEND`, or auto-detected from
-whichever base URL is set, crawl4ai preferred):
+**Unified fetch pipeline (direct first, rendered backend as fallback):**
 
-- **crawl4ai** (`CRAWL4AI_BASE_URL`): `POST {base}/crawl {"urls":[url]}` → returns
-  Markdown + `metadata.title`.
-- **browserless** (`BROWSERLESS_API_URL` + `BROWSERLESS_API_TOKEN`): `POST
-  {base}/content?token=..` → returns rendered HTML (JS executed, ads blocked,
-  stealth), which is converted to text locally (`lib/html2md.ts`) with the
-  `<title>` used as the page title. Good for JS-heavy or anti-bot pages.
+1. **Direct HTTP GET** (same implementation/extraction as backend snapshots in
+   `src/autosnapshot.ts`): Firefox UA, `Accept-Language: zh-CN`, 20s timeout,
+   follows redirects, no JS. If it succeeds with usable content, it is used.
+2. If direct fails or extracts too little, fall back to the configured rendered
+   backend (choose with `SUMMARY_FETCH_BACKEND`, or auto-detected from whichever
+   base URL is set, crawl4ai preferred):
+   - **crawl4ai** (`CRAWL4AI_BASE_URL`): `POST {base}/crawl {"urls":[url]}` → returns
+     Markdown + `metadata.title`.
+   - **browserless** (`BROWSERLESS_API_URL` + `BROWSERLESS_API_TOKEN`): `POST
+     {base}/content?token=..` → returns rendered HTML (JS executed, ads blocked,
+     stealth), converted locally (`lib/html2md.ts`) with `<title>` used as the
+     page title.
 
-Backend implementations live in `lib/fetcher.ts`.
+If no rendered backend is configured, direct HTTP alone is used. Implementation
+lives in `lib/fetcher.ts` (`createFetcherWithFallback`).
 
 On any crawl/LLM failure it writes a **placeholder summary**
 `"<SUMMARY_FAIL_PREFIX> <reason>"` so the item is no longer selected by
@@ -152,7 +158,7 @@ Env:
 
 | Var                       | Default                     | Meaning |
 | ------------------------- | --------------------------- | ------- |
-| `SUMMARY_FETCH_BACKEND`   | (auto)                      | force `crawl4ai` or `browserless`; auto-detects otherwise |
+| `SUMMARY_FETCH_BACKEND`   | (auto)                      | fallback rendered backend `crawl4ai` or `browserless`; direct HTTP is always tried first |
 | `CRAWL4AI_BASE_URL`       | (backend)                   | crawl4ai base; `POST {base}/crawl {"urls":[url]}` |
 | `CRAWL4AI_TOKEN`          | (none)                      | optional bearer for crawl4ai |
 | `BROWSERLESS_API_URL`     | (backend)                   | browserless base; `POST {base}/content?token=..` |

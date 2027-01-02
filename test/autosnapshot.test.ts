@@ -328,3 +328,52 @@ test("integration: manual snapshot endpoint fetches on demand, needs token, over
     writeFileSync(rulesPath, originalRules);
   }
 });
+
+
+test("fetchAutoSnapshot: direct failure falls back to Browserless", async () => {
+  const longText = "Fallback article body text long enough to pass the minimum length threshold. ".repeat(3);
+  const blHtml = `<!DOCTYPE html><html><head><title>Fallback Title</title></head><body><article><h1>Fallback</h1><p>${longText}</p></article></body></html>`;
+  const calls: Array<{ url: string; body?: string }> = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, body: typeof init?.body === "string" ? init.body : undefined });
+    if (url.includes("/content?")) {
+      return new Response(blHtml, {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    }
+    return new Response("blocked", { status: 403 });
+  }) as unknown as typeof fetch;
+
+  const res = await fetchAutoSnapshot("https://blocked.example/article", {
+    format: "markdown",
+    header: false,
+    fetchImpl: fakeFetch,
+    browserlessApiUrl: "https://bl.example",
+    browserlessApiToken: "tok",
+  });
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0]!.url.startsWith("https://blocked.example/article"));
+  assert.ok(calls[1]!.url.includes("/content?"));
+  assert.ok(calls[1]!.url.includes("token=tok"));
+  assert.ok(calls[1]!.body!.includes("https://blocked.example/article"));
+  assert.equal(res.title, "Fallback Title");
+  assert.ok(res.content.includes("Fallback article body text"));
+  assert.ok(!res.content.startsWith("# Fallback Title"));
+});
+
+test("fetchAutoSnapshot: both direct and Browserless failure reports both errors", async () => {
+  const fakeFetch = (async (input: string | URL | Request) => {
+    if (String(input).includes("/content?")) return new Response("x", { status: 500 });
+    return new Response("x", { status: 503 });
+  }) as unknown as typeof fetch;
+  await assert.rejects(
+    () =>
+      fetchAutoSnapshot("https://x.test/a", {
+        fetchImpl: fakeFetch,
+        browserlessApiUrl: "https://bl.example",
+      }),
+    /direct fetch failed.*browserless fallback failed/,
+  );
+});

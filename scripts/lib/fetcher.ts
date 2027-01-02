@@ -12,6 +12,7 @@
  *   BROWSERLESS_API_URL is set. Errors if neither is configured.
  */
 
+import { fetchDirectPage } from "../../src/autosnapshot.ts";
 import { extractCrawlResult, hasContent } from "./crawl4ai.ts";
 import { htmlToText, extractTitle } from "./html2md.ts";
 
@@ -43,6 +44,26 @@ export interface FetcherDeps {
 }
 
 const stripSlash = (s: string): string => s.replace(/\/+$/, "");
+
+// ---- direct HTTP (same fetch/extraction as backend snapshots) ----
+
+export function createDirectFetcher(deps: FetcherDeps): PageFetcher {
+  const doFetch = deps.fetchImpl ?? fetch;
+  return {
+    name: "direct",
+    async fetch(url: string): Promise<PageContent> {
+      await deps.acquire();
+      const out = await fetchDirectPage(url, {
+        format: "markdown",
+        header: false,
+        fetchImpl: doFetch,
+      });
+      const markdown = out.content.trim();
+      if (!markdown) throw new Error("direct fetch returned empty content");
+      return { markdown, title: out.title };
+    },
+  };
+}
 
 // ---- crawl4ai ----
 
@@ -139,4 +160,40 @@ export function createFetcher(env: FetcherEnv, deps: FetcherDeps): PageFetcher {
   }
   if (!env.BROWSERLESS_API_URL) throw new Error("BROWSERLESS_API_URL is not set");
   return createBrowserlessFetcher(env.BROWSERLESS_API_URL, env.BROWSERLESS_API_TOKEN, deps);
+}
+
+
+/**
+ * Unified page fetch used by the summarizer: try the direct HTTP path first
+ * (same implementation as backend snapshots, fast and works for many
+ * bot-protected static pages), then fall back to the configured rendered
+ * backend (browserless/crawl4ai). If no rendered backend is configured, the
+ * direct path alone is used.
+ */
+export function createFetcherWithFallback(env: FetcherEnv, deps: FetcherDeps): PageFetcher {
+  const direct = createDirectFetcher(deps);
+  let backend: PageFetcher | null = null;
+  try {
+    backend = createFetcher(env, deps);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (!/no fetch backend configured/.test(msg)) throw e;
+  }
+  if (!backend) return direct;
+  return {
+    name: `direct+${backend.name}`,
+    async fetch(url: string): Promise<PageContent> {
+      try {
+        return await direct.fetch(url);
+      } catch (directErr) {
+        try {
+          return await backend.fetch(url);
+        } catch (backendErr) {
+          const msg1 = directErr instanceof Error ? directErr.message : String(directErr);
+          const msg2 = backendErr instanceof Error ? backendErr.message : String(backendErr);
+          throw new Error(`direct failed (${msg1}); ${backend.name} failed (${msg2})`);
+        }
+      }
+    },
+  };
 }

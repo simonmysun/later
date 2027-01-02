@@ -122,9 +122,10 @@ writing the new summary (or failure placeholder).
 
 ## `POST /api/items/:id/snapshot` — manual original-content snapshot
 
-Requires Bearer token. Synchronously fetches the item URL with the built-in
-backend auto-snapshot fetcher (ignoring `SNAPSHOT_DOMAINS_FILE` rules) and
-stores/replaces the snapshot using `SNAPSHOT_FORMAT`; fills an empty title.
+Requires Bearer token. Synchronously fetches the item URL with the unified snapshot fetcher (direct
+HTTP first, Browserless fallback when configured, ignoring
+`SNAPSHOT_DOMAINS_FILE` rules) and stores/replaces the snapshot using
+`SNAPSHOT_FORMAT`; fills an empty title.
 Returns the updated item, or `502` with an error message if the fetch/extraction
 fails (deleted page, captcha/verification page, etc.).
 

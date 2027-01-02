@@ -66,7 +66,7 @@ import { LaterClient, type Item, sleep } from "./lib/later-client.ts";
 import { resolveForSummary, type ResolveDeps } from "./lib/url-preprocess.ts";
 import { Throttle } from "./lib/throttle.ts";
 import { loadPrompts, renderDiscussionPrompt, type Prompts } from "./lib/prompts.ts";
-import { createFetcher, type PageFetcher } from "./lib/fetcher.ts";
+import { createFetcherWithFallback, type PageFetcher } from "./lib/fetcher.ts";
 
 const CRAWL4AI_BASE_URL = process.env.CRAWL4AI_BASE_URL;
 const CRAWL4AI_TOKEN = process.env.CRAWL4AI_TOKEN;
@@ -174,7 +174,7 @@ function parseArgs(argv: string[]): Args {
 let fetcherInstance: PageFetcher | null = null;
 function getFetcher(): PageFetcher {
   if (!fetcherInstance) {
-    fetcherInstance = createFetcher(
+    fetcherInstance = createFetcherWithFallback(
       {
         SUMMARY_FETCH_BACKEND: process.env.SUMMARY_FETCH_BACKEND,
         CRAWL4AI_BASE_URL,

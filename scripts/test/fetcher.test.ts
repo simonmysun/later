@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   selectBackend,
   createFetcher,
+  createFetcherWithFallback,
   browserlessHtmlToContent,
   type FetcherEnv,
 } from "../lib/fetcher.ts";
@@ -140,4 +141,67 @@ test("createFetcher: acquire is called before fetch (rate limiting)", async () =
   const f = createFetcher({ CRAWL4AI_BASE_URL: "http://c" }, deps);
   await f.fetch("https://x");
   assert.deepEqual(order, ["acquire", "fetch"]);
+});
+
+
+// ---- unified direct-first fallback ----
+
+test("createFetcherWithFallback: direct success skips rendered backend", async () => {
+  const longText = "Direct article body text that is long enough for extraction. ".repeat(4);
+  const html = `<html><head><title>Direct Title</title></head><body><article><h1>Direct</h1><p>${longText}</p></article></body></html>`;
+  let calls = 0;
+  const fetchImpl = (async () => {
+    calls++;
+    return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+  }) as unknown as typeof fetch;
+  const f = createFetcherWithFallback(
+    { SUMMARY_FETCH_BACKEND: "browserless", BROWSERLESS_API_URL: "https://bl.example" },
+    { ...noop, fetchImpl },
+  );
+  assert.equal(f.name, "direct+browserless");
+  const out = await f.fetch("https://example.com/direct");
+  assert.equal(calls, 1);
+  assert.equal(out.title, "Direct Title");
+  assert.match(out.markdown, /Direct article body text/);
+});
+
+test("createFetcherWithFallback: direct failure falls back to browserless", async () => {
+  const longText = "Blocked page body. ".repeat(10);
+  const blHtml = `<html><head><title>BL Fallback</title></head><body><p>${longText}</p></body></html>`;
+  let directCalls = 0;
+  let blCalls = 0;
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes("/content?")) {
+      blCalls++;
+      return new Response(blHtml, { status: 200 });
+    }
+    directCalls++;
+    return new Response("blocked", { status: 403 });
+  }) as unknown as typeof fetch;
+  const f = createFetcherWithFallback(
+    { SUMMARY_FETCH_BACKEND: "browserless", BROWSERLESS_API_URL: "https://bl.example" },
+    { ...noop, fetchImpl },
+  );
+  const out = await f.fetch("https://blocked.example/a");
+  assert.equal(directCalls, 1);
+  assert.equal(blCalls, 1);
+  assert.equal(out.title, "BL Fallback");
+  assert.match(out.markdown, /Blocked page body\./);
+});
+
+test("createFetcherWithFallback: both fail includes both errors; no backend => direct only", async () => {
+  const failing = (async (input: string | URL | Request) => {
+    if (String(input).includes("/content?")) return new Response("x", { status: 502 });
+    return new Response("x", { status: 503 });
+  }) as unknown as typeof fetch;
+  const f = createFetcherWithFallback(
+    { SUMMARY_FETCH_BACKEND: "browserless", BROWSERLESS_API_URL: "https://bl.example" },
+    { ...noop, fetchImpl: failing },
+  );
+  await assert.rejects(() => f.fetch("https://x.test/a"), /direct failed.*browserless failed/);
+
+  const directOnly = createFetcherWithFallback({}, { ...noop, fetchImpl: failing });
+  assert.equal(directOnly.name, "direct");
+  await assert.rejects(() => directOnly.fetch("https://x.test/a"), /HTTP 503/);
 });

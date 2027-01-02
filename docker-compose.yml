@@ -20,6 +20,8 @@ services:
       # (one pattern per line; missing/empty disables). See .env.example.
       SNAPSHOT_DOMAINS_FILE: ${SNAPSHOT_DOMAINS_FILE:-./data/snapshot-domains.txt}
       SNAPSHOT_FORMAT: ${SNAPSHOT_FORMAT:-markdown}
+      BROWSERLESS_API_URL: ${BROWSERLESS_API_URL:-}
+      BROWSERLESS_API_TOKEN: ${BROWSERLESS_API_TOKEN:-}
     ports:
       # Publish only to localhost on the host by default. Change to
       # "8787:8787" to expose on all host interfaces.

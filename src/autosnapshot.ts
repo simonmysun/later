@@ -413,6 +413,8 @@ export function htmlToMarkdown(fragment: string, pageUrl: string): string {
 export interface SnapshotExtractOptions {
   format?: ContentFormat;
   fallbackTitle?: string;
+  /** Include the snapshot metadata header (default true). */
+  header?: boolean;
 }
 
 export interface SnapshotResult {
@@ -491,7 +493,9 @@ export function extractSnapshotFromHtml(
   const safeTitle = (title || opts.fallbackTitle || pageUrl).replace(/\s+/g, " ").trim();
   const savedAt = new Date().toISOString();
   let content: string;
-  if (format === "markdown") {
+  if (opts.header === false) {
+    content = body + "\n";
+  } else if (format === "markdown") {
     const header = [`# ${safeTitle}`, "", `- 来源: ${pageUrl}`, `- 快照时间: ${savedAt}`];
     if (author) header.push(`- 作者/公众号: ${author}`);
     if (published) header.push(`- 发布时间: ${published}`);
@@ -515,12 +519,18 @@ export interface FetchSnapshotOptions {
   fallbackTitle?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  header?: boolean;
+  /** Explicit Browserless base URL for fallback (default process.env.BROWSERLESS_API_URL). */
+  browserlessApiUrl?: string;
+  /** Explicit Browserless token (default process.env.BROWSERLESS_API_TOKEN). */
+  browserlessApiToken?: string;
 }
 
-export async function fetchAutoSnapshot(
+/** Direct HTTP GET (same method used by snapshots and summarizer direct fetch). */
+async function fetchDirectHtml(
   pageUrl: string,
-  opts: FetchSnapshotOptions = {},
-): Promise<SnapshotResult> {
+  opts: FetchSnapshotOptions,
+): Promise<{ html: string; url: string }> {
   const doFetch = opts.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timeoutMs = opts.timeoutMs ?? FETCH_TIMEOUT_MS;
@@ -540,13 +550,77 @@ export async function fetchAutoSnapshot(
     if (ct && !/html|xml|text\/plain/i.test(ct)) {
       throw new Error(`unsupported content-type: ${ct}`);
     }
-    const html = await res.text();
-    return extractSnapshotFromHtml(html, res.url || pageUrl, {
-      format: opts.format,
-      fallbackTitle: opts.fallbackTitle,
-    });
+    return { html: await res.text(), url: res.url || pageUrl };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** Direct HTTP fetch + extraction only (no Browserless fallback). */
+export async function fetchDirectPage(
+  pageUrl: string,
+  opts: FetchSnapshotOptions = {},
+): Promise<SnapshotResult> {
+  const { html, url } = await fetchDirectHtml(pageUrl, opts);
+  return extractSnapshotFromHtml(html, url, {
+    format: opts.format,
+    fallbackTitle: opts.fallbackTitle,
+    header: opts.header,
+  });
+}
+
+async function fetchBrowserlessHtml(
+  pageUrl: string,
+  opts: FetchSnapshotOptions,
+): Promise<{ html: string; url: string }> {
+  const base = (opts.browserlessApiUrl ?? process.env.BROWSERLESS_API_URL ?? "").trim().replace(/\/+$/, "");
+  const token = (opts.browserlessApiToken ?? process.env.BROWSERLESS_API_TOKEN ?? "").trim();
+  if (!base) throw new Error("browserless not configured");
+  const doFetch = opts.fetchImpl ?? fetch;
+  const qs = new URLSearchParams({ blockAds: "true", stealth: "true" });
+  if (token) qs.set("token", token);
+  const res = await doFetch(`${base}/content?${qs.toString()}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url: pageUrl,
+      bestAttempt: true,
+      gotoOptions: { waitUntil: "networkidle2", timeout: 55000 },
+    }),
+    signal: AbortSignal.timeout(70_000),
+  });
+  if (!res.ok) throw new Error(`browserless HTTP ${res.status}`);
+  return { html: await res.text(), url: res.url || pageUrl };
+}
+
+/**
+ * Unified snapshot fetch: direct HTTP GET first (fast, works for static HTML and
+ * many bot-protected sites), falling back to Browserless when direct fails or
+ * yields unusable content and Browserless is configured.
+ */
+export async function fetchAutoSnapshot(
+  pageUrl: string,
+  opts: FetchSnapshotOptions = {},
+): Promise<SnapshotResult> {
+  let directErr: unknown;
+  try {
+    return await fetchDirectPage(pageUrl, opts);
+  } catch (e) {
+    directErr = e;
+  }
+  const base = (opts.browserlessApiUrl ?? process.env.BROWSERLESS_API_URL ?? "").trim();
+  if (!base) throw directErr;
+  try {
+    const { html, url } = await fetchBrowserlessHtml(pageUrl, opts);
+    return extractSnapshotFromHtml(html, url, {
+      format: opts.format,
+      fallbackTitle: opts.fallbackTitle,
+      header: opts.header,
+    });
+  } catch (fallbackErr) {
+    const msg1 = directErr instanceof Error ? directErr.message : String(directErr);
+    const msg2 = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+    throw new Error(`direct fetch failed (${msg1}); browserless fallback failed (${msg2})`);
   }
 }
 

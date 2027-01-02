@@ -112,8 +112,11 @@ https://example.com/blog/*
 
 When `POST /api/items` creates an item with no snapshot and a matching URL, the
 server asynchronously performs a plain HTTP GET (browser-like User-Agent,
-20s timeout) and saves the extracted content via the snapshot storage. It
-supports WeChat pages (`#activity-name`, `#js_name`, `#publish_time`,
+20s timeout) and saves the extracted content via the snapshot storage. This
+direct HTTP path is also the primary fetch used by the summarizer; on failure,
+both snapshot fetch and summary fetch fall back to Browserless when configured
+(`BROWSERLESS_API_URL` / `BROWSERLESS_API_TOKEN`, optionally set on the `later`
+app service for snapshot fallback). It supports WeChat pages (`#activity-name`, `#js_name`, `#publish_time`,
 `#js_content`) and generic pages (`<article>`, `<main>`, `<body>`), converting
 HTML to Markdown or plain text. Items created with an inline `content` are
 never fetched or overwritten; an existing snapshot is also never overwritten

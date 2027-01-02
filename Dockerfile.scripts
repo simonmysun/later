@@ -5,18 +5,21 @@ FROM node:24-alpine
 
 ENV NODE_ENV=production
 
-WORKDIR /app/scripts
+WORKDIR /app
 
 # Install script dependencies against the lockfile for reproducibility.
-COPY scripts/package.json scripts/package-lock.json ./
-RUN npm ci --omit=dev
+COPY scripts/package.json scripts/package-lock.json ./scripts/
+RUN cd scripts && npm ci --omit=dev
 
-# Script sources.
-COPY scripts/ ./
+# Script sources + server fetch/extraction helpers (unified direct fetch).
+COPY scripts/ ./scripts/
+COPY src ./src
 
 # Data dir holds cursor state (e.g. hn-state.json); mounted at runtime.
 RUN mkdir -p /app/data && chown -R node:node /app
 
 USER node
+
+WORKDIR /app/scripts
 
 # No default CMD: each compose service supplies its own loop command.
